@@ -453,6 +453,25 @@ git fetch ../storefront.gitto-archive/spike-oauth-20260925-104233/superproject.b
 The archive carries what git would carry. Ignored files are not in it, which is
 the same 9 GB of build output that made the clone cheap to begin with.
 
+### What the canonical keeps
+
+A clone is where things get built: a compiled toolchain, a dependency tree for a
+lockfile the canonical never installed. Before the clone goes, every ignored
+path it holds that the canonical lacks moves into the canonical, so the next
+clone starts with it instead of building it again.
+
+```
+$ gitto remove auth-fix
+  kept vendor/postgres, which the canonical lacked
+removed storefront-auth-fix
+```
+
+Moving within one filesystem is a rename, so this costs nothing. A path the
+canonical already holds stays as the canonical has it; refreshing that is
+`.gitto-refresh`'s job. A path that mentions the clone by name is left to go
+with it, the way a virtualenv's activation script names the directory it was
+made in. `prune --remove` keeps the same things.
+
 ## shell-init
 
 ```
@@ -693,8 +712,9 @@ line, so the drift is visible before it costs you anything.
 ### How do I undo one?
 
 `gitto remove <name>`, which refuses while anything would be lost. There is
-nothing else to clean up: a clone is one directory, and removing it leaves the
-canonical untouched.
+nothing else to clean up: a clone is one directory. Removing it leaves the
+canonical as it was, except that ignored build output only the clone had moves
+into it.
 
 ### What if the canonical moves?
 

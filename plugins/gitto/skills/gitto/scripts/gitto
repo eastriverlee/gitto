@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-gittoVersion=0.5.2
+gittoVersion=0.6.0
 
 updateInstalledScript() {
   runningScript=$0
@@ -841,6 +841,42 @@ archiveClone() {
   echo "$archivePath"
 }
 
+namesTheClone() {
+  grep -rqF "/$(basename "$2")" "$1" 2>/dev/null
+}
+
+builtOnlyIn() {
+  clonePath="$1"
+  canonicalPath="$2"
+  git -C "$clonePath" -c core.quotePath=false ls-files --others --ignored --exclude-standard --directory 2>/dev/null |
+    sed 's:/$::' |
+    while IFS= read -r builtPath; do
+      [ "$builtPath" != .gitto ] || continue
+      [ ! -e "$canonicalPath/$builtPath" ] && [ ! -L "$canonicalPath/$builtPath" ] || continue
+      namesTheClone "$clonePath/$builtPath" "$clonePath" && continue
+      echo "$builtPath"
+    done
+}
+
+keepWhatOnlyTheCloneBuilt() {
+  clonePath="$1"
+  canonicalPath="$2"
+  keptPaths=$(builtOnlyIn "$clonePath" "$canonicalPath")
+  [ -n "$keptPaths" ] || return 0
+  holdCanonicalAlone "$canonicalPath" "gitto keeping what $(basename "$clonePath") built"
+  echo "$keptPaths" | while IFS= read -r builtPath; do
+    mkdir -p "$(dirname "$canonicalPath/$builtPath")"
+    mv "$clonePath/$builtPath" "$canonicalPath/$builtPath"
+    echo "  kept $builtPath, which the canonical lacked"
+  done
+  releaseCanonicalLock
+}
+
+deleteClone() {
+  keepWhatOnlyTheCloneBuilt "$1" "$2"
+  rm -rf "$1"
+}
+
 removeClone() {
   cloneName=$(withoutFlags "$@" | head -1)
   [ -n "$cloneName" ] || printUsage
@@ -856,7 +892,7 @@ $(echo "$hostedElsewhere" | sed 's/^/        /')
 
   if [ "$archiving" = yes ]; then
     archivePath=$(archiveClone "$clonePath" "$cloneName" "$canonicalPath")
-    rm -rf "$clonePath"
+    deleteClone "$clonePath" "$canonicalPath"
     echo "removed $(basename "$clonePath"), and what it held is in $archivePath"
     return 0
   fi
@@ -869,7 +905,7 @@ $(statusEverywhere "$clonePath" | head -5 | sed 's/^/        /')
   [ "$unpushedCount" -eq 0 ] || fail "$cloneName holds $unpushedCount commits no remote has, in it or in a submodule.
       push them, or keep them with 'gitto remove $cloneName --archive'."
 
-  rm -rf "$clonePath"
+  deleteClone "$clonePath" "$canonicalPath"
   echo "removed $(basename "$clonePath")"
 }
 
@@ -937,10 +973,10 @@ pruneClones() {
       echo "$(basename "$clonePath")  $(branchOf "$clonePath")  $reason"
     elif [ "$holdsWork" = yes ]; then
       archivePath=$(archiveClone "$clonePath" "$cloneName" "$canonicalPath")
-      rm -rf "$clonePath"
+      deleteClone "$clonePath" "$canonicalPath"
       echo "removed $(basename "$clonePath"), and what it held is in $archivePath"
     else
-      rm -rf "$clonePath"
+      deleteClone "$clonePath" "$canonicalPath"
       echo "removed $(basename "$clonePath")"
     fi
   done
