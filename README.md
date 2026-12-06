@@ -54,14 +54,14 @@ was lost.
 **Claude Code**
 
 ```sh
-claude plugin marketplace add eastriverlee/gitto
+claude plugin marketplace add onethreeeseven/plugins
 claude plugin install gitto@13e7
 ```
 
 **Codex**
 
 ```sh
-codex plugin marketplace add eastriverlee/gitto
+codex plugin marketplace add onethreeeseven/plugins
 codex plugin add gitto@13e7
 ```
 
