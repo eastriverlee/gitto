@@ -305,6 +305,9 @@ gitto prune [--remove] [--stale <days>]
 
 Lists the clones whose branch is already merged into the canonical's upstream and
 which hold nothing uncommitted or unpushed. With `--remove`, it removes them.
+It fetches the canonical's origin first, so a branch that merged after the
+canonical last fetched counts as merged. Offline, it judges by what the
+canonical last fetched and says so.
 
 ```
 $ gitto prune
@@ -335,7 +338,7 @@ run 'gitto prune --remove' to delete these
 ```
 
 With `--remove`, a stale clone that still holds work is bundled into the archive
-beside the canonical before it goes, exactly as `remove --archive` does. A stale
+in `/tmp` before it goes, exactly as `remove --archive` does. A stale
 clone that holds nothing is simply removed.
 
 ## doctor
@@ -427,27 +430,34 @@ gitto: auth-fix holds 1 commits no remote has, in it or in a submodule.
 ### Keeping what it holds
 
 `--archive` removes the clone and leaves what it held in
-`<canonical>.gitto-archive/<name>-<timestamp>`: one bundle for the checkout, one
-for each submodule, and a manifest naming the branch and commit each bundle
-carries.
+`/tmp/gitto-archive/<canonical path>/<name>-<timestamp>`: one bundle for each
+repository holding work its origin lacks, and a manifest naming the branch and
+commit of the checkout and of every submodule. A repository with nothing new gets
+`-` in the manifest and no bundle.
 
 ```
 $ gitto remove spike-oauth --archive
 removed storefront-spike-oauth, and what it held is in
-  /Users/you/work/storefront.gitto-archive/spike-oauth-20260925-104233
+  /tmp/gitto-archive/Users-you-work-storefront/spike-oauth-20260925-104233
 ```
+
+The archive is a grace period. It lives in `/tmp` so the system clears it: macOS
+after three days nobody opened it, most Linux systems at boot. Set
+`GITTO_ARCHIVE` to keep archives somewhere else.
 
 Work that was never committed is committed first, onto
 `refs/gitto-archive/uncommitted`, so the bundle carries it too. Every bundle is
 read back with `git bundle verify` before anything is deleted, and a bundle that
 does not verify stops the removal with the clone still there.
 
-Read one back with a fetch:
+A bundle holds only the commits the origin lacks, so it is a few kilobytes where
+the whole history would be hundreds of megabytes. Read it back into a checkout of
+the same origin, which has the history it builds on:
 
 ```sh
-git init recovered && cd recovered
-git fetch ../storefront.gitto-archive/spike-oauth-20260925-104233/superproject.bundle \
-  'refs/*:refs/*'
+cd storefront
+git fetch /tmp/gitto-archive/Users-you-work-storefront/spike-oauth-20260925-104233/superproject.bundle \
+  'refs/*:refs/recovered/*'
 ```
 
 The archive carries what git would carry. Ignored files are not in it, which is
