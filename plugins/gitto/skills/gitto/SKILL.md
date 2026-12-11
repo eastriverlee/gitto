@@ -81,6 +81,10 @@ archive holds what git tracks, so ignored build output is not in it.
 `prune --stale <days>` is the same for lanes nobody came back to, and with
 `--remove` it archives the ones that still hold work.
 
+Removing a clone first moves into the canonical every ignored path the clone
+holds and the canonical lacks, so build output made in a lane outlives it. A path
+the canonical already has is left alone, and so is one that names the clone.
+
 ## Several at once
 
 A clone reads the canonical while it copies and `sync` writes to it, so both take

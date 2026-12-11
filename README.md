@@ -107,6 +107,10 @@ submodules: a commit made inside one and pushed nowhere stops the removal, where
 origin lacks and reading each bundle back before anything is
 deleted.
 
+What a clone built goes on being useful. Before it is removed, every ignored
+path it holds that the canonical lacks moves into the canonical. That is a
+rename, so the next clone starts with the toolchain this one compiled.
+
 ## What it repairs
 
 | what remembers its address | what `gitto` does |

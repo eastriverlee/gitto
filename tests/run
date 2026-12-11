@@ -646,6 +646,27 @@ refusesToLoseWorkInsideASubmodule() {
   expectPath 'so the clone is still there' "$canonical-lane/.gitto"
 }
 
+keepsWhatOnlyTheCloneBuilt() {
+  canonical=$(makeCanonical keeping)
+  printf 'build/\ncache/\nenvironment/\n' > "$canonical/.gitignore"
+  git -C "$canonical" add -A && git -C "$canonical" commit -qm ignore
+  git -C "$canonical" push -q origin main
+  mkdir -p "$canonical/cache"
+  printf 'canonical\n' > "$canonical/cache/entry"
+  runIn "$canonical" new lane >/dev/null 2>&1
+  mkdir -p "$canonical-lane/build" "$canonical-lane/environment"
+  printf 'built\n' > "$canonical-lane/build/output"
+  printf 'lane\n' > "$canonical-lane/cache/entry"
+  printf 'home=%s\n' "$canonical-lane" > "$canonical-lane/environment/activate"
+  removal=$(runIn "$canonical" remove lane 2>&1)
+  expectContains 'removing a clone says what the canonical kept' "$removal" 'kept build'
+  expectEqual 'what only the clone built outlives it' 'built' "$(cat "$canonical/build/output" 2>/dev/null)"
+  expectEqual 'what the canonical already had stays its own' 'canonical' "$(cat "$canonical/cache/entry")"
+  expectNoPath 'what names the removed clone is not kept' "$canonical/environment"
+  runIn "$canonical" new next >/dev/null 2>&1
+  expectPath 'and the next clone starts with it' "$canonical-next/build/output"
+}
+
 makeCanonicalWithATwoCommitSubmodule() {
   root="$laboratory/$1"
   mkdir -p "$root"
@@ -881,6 +902,7 @@ for testName in \
   forgetsWorkThatHistoryRewrote \
   stillRefusesWorkUpstreamLacks \
   keepsWhatItArchives \
+  keepsWhatOnlyTheCloneBuilt \
   archivesNothingForACloneUpstreamHolds \
   prunesWhatNobodyTouched \
   waitsForWhoeverHoldsTheCanonical \
