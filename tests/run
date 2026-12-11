@@ -8,6 +8,7 @@ passed=0
 failed=0
 
 trap 'rm -rf "$laboratory"' EXIT
+export GITTO_ARCHIVE="$laboratory/archive"
 
 report() {
   outcome="$1"
@@ -283,6 +284,16 @@ prunesOnlyWhatIsMerged() {
   runIn "$canonical" prune --remove >/dev/null 2>&1
   expectNoPath 'and --remove deletes it' "$canonical-merged"
   expectPath 'while the one with work survives' "$canonical-ahead/.gitto"
+}
+
+seesWhatLandedSinceTheCanonicalLastFetched() {
+  canonical=$(makeCanonical landedlately)
+  runIn "$canonical" new lane >/dev/null 2>&1
+  printf 'one\nlanded\n' > "$canonical-lane/file.txt"
+  git -C "$canonical-lane" commit -qam 'landed from the lane'
+  git -C "$canonical-lane" push -q origin HEAD:main
+  preview=$(runIn "$canonical" prune 2>&1)
+  expectContains 'prune sees a merge the canonical has not fetched yet' "$preview" 'merged, nothing to lose'
 }
 
 findsACanonicalThatMoved() {
@@ -763,13 +774,25 @@ keepsWhatItArchives() {
   expectPath 'and a bundle stands where it said' "$archive/superproject.bundle"
   expectPath 'beside a manifest of what it holds' "$archive/manifest"
 
+  expectContains 'carrying only what the origin lacks' \
+    "$(git -C "$canonical" bundle verify "$archive/superproject.bundle" 2>&1)" 'requires'
+
   restored="$laboratory/restored"
-  git init -q "$restored"
+  git clone -q "$(dirname "$canonical")/origin" "$restored" 2>/dev/null
   git -C "$restored" fetch -q "$archive/superproject.bundle" 'refs/gitto-archive/*:refs/gitto-archive/*' 2>/dev/null
   expectContains 'the edit nobody committed is in it' \
     "$(git -C "$restored" show refs/gitto-archive/uncommitted:file.txt 2>&1)" 'edited'
   expectContains 'and so is the file nobody tracked' \
     "$(git -C "$restored" show refs/gitto-archive/uncommitted:untracked.txt 2>&1)" 'never committed'
+}
+
+archivesNothingForACloneUpstreamHolds() {
+  canonical=$(makeCanonical archivingnothing)
+  runIn "$canonical" new lane >/dev/null 2>&1
+  output=$( ( cd "$canonical" && "$gitto" remove lane --archive 2>&1 ) )
+  archive=$(printf '%s' "$output" | sed -n 's/.*is in //p')
+  expectNoPath 'a clone holding nothing new leaves no bundle' "$archive/superproject.bundle"
+  expectContains 'and its manifest says so' "$(cat "$archive/manifest")" "$(printf '.\t-\t')"
 }
 
 prunesWhatNobodyTouched() {
@@ -788,7 +811,7 @@ prunesWhatNobodyTouched() {
 
   runIn "$canonical" prune --stale 7 --remove >/dev/null 2>&1
   expectNoPath 'which --remove then takes' "$canonical-idle"
-  expectPath 'after bundling what it held' "$(ls -d "$canonical.gitto-archive"/idle-* | head -1)/superproject.bundle"
+  expectPath 'after bundling what it held' "$(ls -d "$GITTO_ARCHIVE"/*staleprune-canonical/idle-* | head -1)/superproject.bundle"
 }
 
 waitsForWhoeverHoldsTheCanonical() {
@@ -857,6 +880,7 @@ for testName in \
   forgetsWorkThatHistoryRewrote \
   stillRefusesWorkUpstreamLacks \
   keepsWhatItArchives \
+  archivesNothingForACloneUpstreamHolds \
   prunesWhatNobodyTouched \
   waitsForWhoeverHoldsTheCanonical \
   takesALockNobodyIsHolding \
@@ -868,6 +892,7 @@ for testName in \
   reportsAStaleCanonical \
   bringsTheCanonicalUpToDate \
   prunesOnlyWhatIsMerged \
+  seesWhatLandedSinceTheCanonicalLastFetched \
   findsACanonicalThatMoved \
   printsItsVersion \
   emitsAShellFunction \

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-gittoVersion=0.5.2
+gittoVersion=0.5.3
 
 updateInstalledScript() {
   runningScript=$0
@@ -793,7 +793,7 @@ reportHostedWorktrees() {
 }
 
 archiveRootOf() {
-  echo "$1.gitto-archive"
+  echo "${GITTO_ARCHIVE:-/tmp/gitto-archive}/$(echo "$1" | sed 's|^/||; s|/|-|g')"
 }
 
 recordUncommittedWork() {
@@ -809,12 +809,21 @@ recordUncommittedWork() {
   git -C "$repositoryPath" update-ref refs/gitto-archive/uncommitted "$archiveCommit"
 }
 
+holdsWorkUpstreamLacks() {
+  [ -n "$(git -C "$1" rev-list -n 1 --all --not --remotes --glob='refs/gitto/upstream/*' 2>/dev/null)" ]
+}
+
 bundleRepositoryInto() {
   repositoryPath="$1"
   bundleFile="$2"
   recordUncommittedWork "$repositoryPath" || return 1
-  git -C "$repositoryPath" bundle create "$bundleFile" --all >/dev/null 2>&1 || return 1
+  holdsWorkUpstreamLacks "$repositoryPath" || return 0
+  git -C "$repositoryPath" bundle create "$bundleFile" --all --not --remotes --glob='refs/gitto/upstream/*' >/dev/null 2>&1 || return 1
   git -C "$repositoryPath" bundle verify "$bundleFile" >/dev/null 2>&1
+}
+
+bundleNameIfWritten() {
+  if [ -f "$1/$2" ]; then echo "$2"; else echo -; fi
 }
 
 archiveClone() {
@@ -825,7 +834,7 @@ archiveClone() {
   mkdir -p "$archivePath"
   bundleRepositoryInto "$clonePath" "$archivePath/superproject.bundle" \
     || fail "could not bundle $cloneName, so it is still there. what was written is in $archivePath"
-  printf '%s\t%s\t%s\t%s\n' . superproject.bundle "$(branchOf "$clonePath")" \
+  printf '%s\t%s\t%s\t%s\n' . "$(bundleNameIfWritten "$archivePath" superproject.bundle)" "$(branchOf "$clonePath")" \
     "$(git -C "$clonePath" rev-parse HEAD)" > "$archivePath/manifest"
   submoduleList=$(mktemp)
   git -C "$clonePath" submodule foreach --recursive --quiet 'echo "$displaypath"' > "$submoduleList" 2>/dev/null || true
@@ -834,7 +843,7 @@ archiveClone() {
     bundleName="$(echo "$submodulePath" | tr '/' '-').bundle"
     bundleRepositoryInto "$clonePath/$submodulePath" "$archivePath/$bundleName" \
       || fail "could not bundle the submodule $submodulePath of $cloneName, so it is still there. what was written is in $archivePath"
-    printf '%s\t%s\t%s\t%s\n' "$submodulePath" "$bundleName" "$(branchOf "$clonePath/$submodulePath")" \
+    printf '%s\t%s\t%s\t%s\n' "$submodulePath" "$(bundleNameIfWritten "$archivePath" "$bundleName")" "$(branchOf "$clonePath/$submodulePath")" \
       "$(git -C "$clonePath/$submodulePath" rev-parse HEAD)" >> "$archivePath/manifest"
   done < "$submoduleList"
   rm -f "$submoduleList"
@@ -909,8 +918,14 @@ mergedIntoUpstream() {
   [ -z "$(changesMissingFrom "$clonePath" "$upstreamRef" "$candidates")" ]
 }
 
+refreshCanonicalUpstream() {
+  git -C "$1" fetch --quiet origin 2>/dev/null \
+    || echo "could not reach the canonical's origin; judging by what it last fetched" >&2
+}
+
 pruneClones() {
   canonicalPath=$(resolveCanonical)
+  refreshCanonicalUpstream "$canonicalPath"
   removing=$(readFlag --remove "$@")
   staleDays=$(readOption --stale "$@")
   case "$staleDays" in
