@@ -54,14 +54,14 @@ was lost.
 **Claude Code**
 
 ```sh
-claude plugin marketplace add eastriverlee/gitto
+claude plugin marketplace add onethreeeseven/plugins
 claude plugin install gitto@13e7
 ```
 
 **Codex**
 
 ```sh
-codex plugin marketplace add eastriverlee/gitto
+codex plugin marketplace add onethreeeseven/plugins
 codex plugin add gitto@13e7
 ```
 
@@ -103,8 +103,8 @@ moving.
 A clone is removed only when nothing would be lost, and both counts read the
 submodules: a commit made inside one and pushed nowhere stops the removal, where
 `git status` at the top level shows a clean tree. `remove --archive` and
-`prune --stale <days>` take one anyway, bundling the checkout and every
-submodule beside the canonical and reading each bundle back before anything is
+`prune --stale <days>` take one anyway, bundling into `/tmp` the commits the
+origin lacks and reading each bundle back before anything is
 deleted.
 
 What a clone built goes on being useful. Before it is removed, every ignored

@@ -69,8 +69,10 @@ inside a submodule and pushed nowhere leaves `git status` clean at the top level
 once its pointer is committed, and it is the only copy of that work, so it stops
 the removal.
 
-`remove <name> --archive` takes such a clone anyway. It bundles the checkout and
-every submodule into `<canonical>.gitto-archive/<name>-<timestamp>`, commits what
+`remove <name> --archive` takes such a clone anyway. It bundles the commits the
+origin lacks, in the checkout and every submodule, into
+`/tmp/gitto-archive/<canonical path>/<name>-<timestamp>`, where the system clears
+them after a while (`GITTO_ARCHIVE` moves it). It commits what
 was never committed onto `refs/gitto-archive/uncommitted` so the bundle carries
 it, and reads every bundle back with `git bundle verify` before deleting
 anything. A bundle that does not verify leaves the clone where it was. The
