@@ -718,10 +718,11 @@ forgetsWorkThatLandedSquashed() {
   git -C "$root/merger" commit -qam 'both halves, squashed'
   git -C "$root/merger" push -q origin main
   git -C "$canonical" pull -q
+  printf '[user]\n\tuseConfigOnly = true\n' > "$root/no-identity"
 
-  listing=$(runIn "$canonical" list 2>&1)
-  expectContains 'a clone whose change landed squashed counts nothing unpushed' "$listing" 'unpushed=0'
-  preview=$(runIn "$canonical" prune 2>&1)
+  listing=$(GIT_CONFIG_GLOBAL="$root/no-identity" GIT_CONFIG_NOSYSTEM=1 runIn "$canonical" list 2>&1)
+  expectContains 'a clone whose change landed squashed counts nothing unpushed, even where git knows no author' "$listing" 'unpushed=0'
+  preview=$(GIT_CONFIG_GLOBAL="$root/no-identity" GIT_CONFIG_NOSYSTEM=1 runIn "$canonical" prune 2>&1)
   expectContains 'and prune calls it merged' "$preview" 'merged'
   runIn "$canonical" remove lane >/dev/null 2>&1 || true
   expectNoPath 'so it is removed without --archive' "$canonical-lane"
