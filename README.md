@@ -102,7 +102,9 @@ moving.
 
 A clone is removed only when nothing would be lost, and both counts read the
 submodules: a commit made inside one and pushed nowhere stops the removal, where
-`git status` at the top level shows a clean tree. `remove --archive` and
+`git status` at the top level shows a clean tree. The commit count reads every
+local branch as well, so work left on a branch nobody has checked out stops the
+removal too. `remove --archive` and
 `prune --stale <days>` take one anyway, bundling into `/tmp` the commits the
 origin lacks and reading each bundle back before anything is
 deleted.

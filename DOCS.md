@@ -215,7 +215,9 @@ search-ranking    feat/search        dirty=3     unpushed=2   idle=6d    new=210
 
 `dirty` and `unpushed` count the submodules too, so a commit sitting in a
 submodule that no remote has is in the number that decides whether the clone can
-go.
+go. `unpushed` reads every local branch, and HEAD when it is detached, in the
+checkout and in each submodule, so a commit on a branch the clone no longer has
+checked out counts the same as one on the branch it has.
 
 `unpushed` is judged against what the canonical's remote holds now, because a
 clone's own view of its remote is only as fresh as its last fetch. A commit whose
@@ -318,9 +320,9 @@ run 'gitto prune --remove' to delete these
 
 ### What it leaves alone
 
-A clone with uncommitted changes, a clone with commits no remote has, a clone on
-a branch that is not merged, and a clone whose submodules host the history of
-worktrees living outside it. Each of those is what `remove` refuses, and `prune`
+A clone with uncommitted changes, a clone with commits no remote has on any of
+its branches, a clone on a branch that is not merged, and a clone whose
+submodules host the history of worktrees living outside it. Each of those is what `remove` refuses, and `prune`
 refuses the same things without saying a word about them.
 
 ### The ones nobody came back to
@@ -423,7 +425,8 @@ its pointer has been committed, and it is the copy no remote holds:
 
 ```
 $ gitto remove auth-fix
-gitto: auth-fix holds 1 commits no remote has, in it or in a submodule.
+gitto: auth-fix holds 1 commits no remote has, on:
+        a detached HEAD in vendor/payments
       push them, or keep them with 'gitto remove auth-fix --archive'.
 ```
 
