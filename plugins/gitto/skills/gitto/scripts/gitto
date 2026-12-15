@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-gittoVersion=0.6.0
+gittoVersion=0.6.1
 
 updateInstalledScript() {
   runningScript=$0
@@ -573,29 +573,66 @@ dirtyCountOf() {
 }
 
 unpushedCountOf() {
+  countCommitsIn "$(unpushedWorkOf "$1" "${2:-}")"
+}
+
+countCommitsIn() {
+  printf '%s\n' "$1" | cut -f1 | sed '/^$/d' | sort -u | wc -l | tr -d ' '
+}
+
+placesHoldingCommitsIn() {
+  printf '%s\n' "$1" | cut -f2 | sed '/^$/d' | sort -u
+}
+
+unpushedWorkOf() {
   countedPath="$1"
   countedUpstreamPath="${2:-}"
-  {
-    commitsUpstreamLacks "$countedPath" "$countedUpstreamPath"
-    git -C "$countedPath" submodule foreach --recursive --quiet 'echo "$displaypath"' 2>/dev/null \
-      | while IFS= read -r submodulePath; do
-          [ -n "$submodulePath" ] || continue
-          commitsUpstreamLacks "$countedPath/$submodulePath" "${countedUpstreamPath:+$countedUpstreamPath/$submodulePath}"
-        done
-  } | sed '/^$/d' | wc -l | tr -d ' '
+  commitsUpstreamLacks "$countedPath" "$countedUpstreamPath" ""
+  git -C "$countedPath" submodule foreach --recursive --quiet 'echo "$displaypath"' 2>/dev/null \
+    | while IFS= read -r submodulePath; do
+        [ -n "$submodulePath" ] || continue
+        commitsUpstreamLacks "$countedPath/$submodulePath" "${countedUpstreamPath:+$countedUpstreamPath/$submodulePath}" " in $submodulePath"
+      done
 }
 
 commitsUpstreamLacks() {
   repositoryPath="$1"
   upstreamPath="$2"
-  candidates=$(git -C "$repositoryPath" rev-list HEAD --not --remotes 2>/dev/null) || return 0
-  [ -n "$candidates" ] || return 0
-  if ! refreshUpstreamIn "$repositoryPath" "$upstreamPath"; then
-    printf '%s\n' "$candidates"
-    return 0
+  placeSuffix="$3"
+  [ -n "$(localTipsOf "$repositoryPath" | git -C "$repositoryPath" rev-list -n 1 --stdin --not --remotes 2>/dev/null)" ] || return 0
+  upstreamRefreshed=no
+  upstreamRef=""
+  if refreshUpstreamIn "$repositoryPath" "$upstreamPath"; then
+    upstreamRefreshed=yes
+    upstreamRef=$(upstreamDefaultIn "$repositoryPath" "$upstreamPath") || true
   fi
-  candidates=$(git -C "$repositoryPath" rev-list HEAD --not --remotes --glob='refs/gitto/upstream/*' 2>/dev/null)
-  changesMissingFrom "$repositoryPath" "$(upstreamDefaultIn "$repositoryPath" "$upstreamPath")" "$candidates"
+  localTipsOf "$repositoryPath" | while IFS= read -r tip; do
+    changesMissingFrom "$repositoryPath" "$upstreamRef" "$(commitsOnlyTheCloneHolds "$repositoryPath" "$tip" "$upstreamRefreshed")" "$tip" \
+      | awk -v place="$(describeTip "$tip")$placeSuffix" 'NF { print $0 "\t" place }'
+  done
+}
+
+localTipsOf() {
+  git -C "$1" for-each-ref --format='%(refname)' refs/heads/
+  git -C "$1" symbolic-ref -q HEAD >/dev/null || echo HEAD
+}
+
+describeTip() {
+  case "$1" in
+    refs/heads/*) echo "branch ${1#refs/heads/}" ;;
+    *) echo "a detached HEAD" ;;
+  esac
+}
+
+commitsOnlyTheCloneHolds() {
+  repositoryPath="$1"
+  tip="$2"
+  upstreamRefreshed="$3"
+  if [ "$upstreamRefreshed" = yes ]; then
+    git -C "$repositoryPath" rev-list "$tip" --not --remotes --glob='refs/gitto/upstream/*' --glob='refs/gitto/canonical/*' 2>/dev/null
+  else
+    git -C "$repositoryPath" rev-list "$tip" --not --remotes 2>/dev/null
+  fi
 }
 
 refreshUpstreamIn() {
@@ -603,7 +640,9 @@ refreshUpstreamIn() {
   upstreamPath="$2"
   [ -n "$upstreamPath" ] && [ -d "$upstreamPath" ] || return 1
   [ "$(cd "$repositoryPath" && pwd -P)" != "$(cd "$upstreamPath" && pwd -P)" ] || return 1
-  git -C "$repositoryPath" fetch -q --no-recurse-submodules "$upstreamPath" '+refs/remotes/*:refs/gitto/upstream/*' 2>/dev/null
+  git -C "$repositoryPath" fetch -q --prune --no-recurse-submodules "$upstreamPath" \
+    '+refs/remotes/*:refs/gitto/upstream/*' '+refs/heads/*:refs/gitto/canonical/heads/*' \
+    '+refs/tags/*:refs/gitto/canonical/tags/*' '+HEAD:refs/gitto/canonical/HEAD' 2>/dev/null
 }
 
 upstreamDefaultIn() {
@@ -618,15 +657,16 @@ changesMissingFrom() {
   repositoryPath="$1"
   upstreamRef="$2"
   candidates="$3"
+  tip="$4"
   [ -n "$candidates" ] || return 0
   if [ -z "$upstreamRef" ]; then
     printf '%s\n' "$candidates"
     return 0
   fi
-  if landedAsOneChange "$repositoryPath" "$upstreamRef"; then
+  if landedAsOneChange "$repositoryPath" "$upstreamRef" "$tip"; then
     return 0
   fi
-  pending=$(git -C "$repositoryPath" cherry "$upstreamRef" HEAD 2>/dev/null | sed -n 's/^+ //p')
+  pending=$(git -C "$repositoryPath" cherry "$upstreamRef" "$tip" 2>/dev/null | sed -n 's/^+ //p')
   [ -n "$pending" ] || return 0
   printf '%s\n' "$candidates" | grep -Fx -e "$pending" || true
 }
@@ -634,10 +674,11 @@ changesMissingFrom() {
 landedAsOneChange() {
   repositoryPath="$1"
   upstreamRef="$2"
-  base=$(git -C "$repositoryPath" merge-base HEAD "$upstreamRef" 2>/dev/null) || return 1
-  git -C "$repositoryPath" diff --quiet "$base" HEAD && return 0
+  tip="$3"
+  base=$(git -C "$repositoryPath" merge-base "$tip" "$upstreamRef" 2>/dev/null) || return 1
+  git -C "$repositoryPath" diff --quiet "$base" "$tip" && return 0
   squashed=$(GIT_AUTHOR_NAME=gitto GIT_AUTHOR_EMAIL=gitto@localhost GIT_COMMITTER_NAME=gitto GIT_COMMITTER_EMAIL=gitto@localhost \
-    git -C "$repositoryPath" commit-tree "HEAD^{tree}" -p "$base" -m 'gitto: the whole branch as one change' 2>/dev/null) || return 1
+    git -C "$repositoryPath" commit-tree "$tip^{tree}" -p "$base" -m 'gitto: the whole branch as one change' 2>/dev/null) || return 1
   git -C "$repositoryPath" cherry "$upstreamRef" "$squashed" 2>/dev/null | grep -q '^-'
 }
 
@@ -811,7 +852,7 @@ recordUncommittedWork() {
 }
 
 holdsWorkUpstreamLacks() {
-  [ -n "$(git -C "$1" rev-list -n 1 --all --not --remotes --glob='refs/gitto/upstream/*' 2>/dev/null)" ]
+  [ -n "$(git -C "$1" rev-list -n 1 --exclude='refs/gitto/canonical/*' --all --not --remotes --glob='refs/gitto/upstream/*' 2>/dev/null)" ]
 }
 
 bundleRepositoryInto() {
@@ -819,7 +860,7 @@ bundleRepositoryInto() {
   bundleFile="$2"
   recordUncommittedWork "$repositoryPath" || return 1
   holdsWorkUpstreamLacks "$repositoryPath" || return 0
-  git -C "$repositoryPath" bundle create "$bundleFile" --all --not --remotes --glob='refs/gitto/upstream/*' >/dev/null 2>&1 || return 1
+  git -C "$repositoryPath" bundle create "$bundleFile" --exclude='refs/gitto/canonical/*' --all --not --remotes --glob='refs/gitto/upstream/*' >/dev/null 2>&1 || return 1
   git -C "$repositoryPath" bundle verify "$bundleFile" >/dev/null 2>&1
 }
 
@@ -911,8 +952,9 @@ $(echo "$hostedElsewhere" | sed 's/^/        /')
   [ "$dirtyCount" -eq 0 ] || fail "$cloneName holds $dirtyCount uncommitted changes:
 $(statusEverywhere "$clonePath" | head -5 | sed 's/^/        /')
       commit them, or keep them with 'gitto remove $cloneName --archive'."
-  unpushedCount=$(unpushedCountOf "$clonePath" "$canonicalPath")
-  [ "$unpushedCount" -eq 0 ] || fail "$cloneName holds $unpushedCount commits no remote has, in it or in a submodule.
+  unpushedWork=$(unpushedWorkOf "$clonePath" "$canonicalPath")
+  [ -z "$unpushedWork" ] || fail "$cloneName holds $(countCommitsIn "$unpushedWork") commits no remote has and the canonical lacks, on:
+$(placesHoldingCommitsIn "$unpushedWork" | sed 's/^/        /')
       push them, or keep them with 'gitto remove $cloneName --archive'."
 
   deleteClone "$clonePath" "$canonicalPath"
@@ -952,7 +994,7 @@ mergedIntoUpstream() {
   upstreamRef=$(upstreamDefaultIn "$clonePath" "$canonicalPath")
   [ -n "$upstreamRef" ] || return 1
   candidates=$(git -C "$clonePath" rev-list HEAD --not "$upstreamRef" 2>/dev/null) || return 1
-  [ -z "$(changesMissingFrom "$clonePath" "$upstreamRef" "$candidates")" ]
+  [ -z "$(changesMissingFrom "$clonePath" "$upstreamRef" "$candidates" HEAD)" ]
 }
 
 refreshCanonicalUpstream() {

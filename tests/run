@@ -749,6 +749,134 @@ forgetsWorkThatLandedSquashed() {
   expectNoPath 'so it is removed without --archive' "$canonical-lane"
 }
 
+expectWorkKeptOn() {
+  canonical="$1"
+  holder="$2"
+  preview=$(runIn "$canonical" prune 2>&1)
+  expectMissing "prune does not call a clone merged while its $holder holds a commit no remote has" "$preview" 'nothing to lose'
+  runIn "$canonical" prune --remove >/dev/null 2>&1
+  expectPath 'so prune --remove leaves it' "$canonical-lane/.gitto"
+  refusal=$( ( cd "$canonical" && "$gitto" remove lane 2>&1 ) || true )
+  expectContains "and remove refuses, naming the $holder" "$refusal" "$holder"
+  expectPath 'so the clone is still there' "$canonical-lane/.gitto"
+}
+
+keepsWorkOnABranchNotCheckedOut() {
+  canonical=$(makeCanonical otherbranch)
+  runIn "$canonical" new lane >/dev/null 2>&1
+  git -C "$canonical-lane" checkout -q -b web-work
+  printf 'one\nonly on web-work\n' > "$canonical-lane/file.txt"
+  git -C "$canonical-lane" commit -qam 'only this branch has it'
+  git -C "$canonical-lane" checkout -q lane
+
+  expectWorkKeptOn "$canonical" 'branch web-work'
+}
+
+keepsWorkBehindADetachedHead() {
+  canonical=$(makeCanonical detachedhead)
+  runIn "$canonical" new lane >/dev/null 2>&1
+  printf 'one\nonly on lane\n' > "$canonical-lane/file.txt"
+  git -C "$canonical-lane" commit -qam 'only this branch has it'
+  git -C "$canonical-lane" checkout -q --detach origin/main
+
+  expectWorkKeptOn "$canonical" 'branch lane'
+}
+
+keepsWorkOnABranchInsideASubmodule() {
+  canonical=$(makeCanonicalWithATwoCommitSubmodule submodulebranch)
+  runIn "$canonical" new lane >/dev/null 2>&1
+  dependency="$canonical-lane/vendor/dependency"
+  git -C "$dependency" checkout -q -b spike
+  printf 'spike\n' > "$dependency/file.txt"
+  git -C "$dependency" commit -qam 'only this branch has it'
+  git -C "$dependency" checkout -q --detach spike~1
+
+  expectWorkKeptOn "$canonical" 'branch spike in vendor/dependency'
+}
+
+prunesACloneCarryingOnlyWhatTheCanonicalHolds() {
+  canonical=$(makeCanonicalWithATwoCommitSubmodule canonicalholds)
+  git -C "$canonical" checkout -q -b kept-here
+  printf 'one\nonly in the canonical\n' > "$canonical/file.txt"
+  git -C "$canonical" commit -qam 'only the canonical has it'
+  git -C "$canonical" tag tagged-here
+  git -C "$canonical" checkout -q main
+  git -C "$canonical" branch -q -D kept-here
+  git -C "$canonical/vendor/dependency" checkout -q -b kept-in-dependency
+  printf 'only in the canonical\n' > "$canonical/vendor/dependency/file.txt"
+  git -C "$canonical/vendor/dependency" commit -qam 'only the canonical has it'
+  git -C "$canonical/vendor/dependency" checkout -q --detach HEAD~1
+  git -C "$canonical" checkout -q -b carried-here
+  printf 'carried\n' > "$canonical/carried.txt"
+  git -C "$canonical" add carried.txt && git -C "$canonical" commit -qm 'carried into every clone'
+  git -C "$canonical" checkout -q main
+  runIn "$canonical" new lane >/dev/null 2>&1
+  git -C "$canonical-lane" branch -q from-tag tagged-here
+
+  preview=$(runIn "$canonical" prune 2>&1)
+  expectContains 'a clone carrying only commits the canonical holds is called merged' "$preview" 'merged, nothing to lose'
+  runIn "$canonical" prune --remove >/dev/null 2>&1
+  expectNoPath 'and prune --remove takes it' "$canonical-lane"
+  expectEqual 'while the canonical keeps its branch' 'carried-here' \
+    "$(git -C "$canonical" for-each-ref --format='%(refname:short)' refs/heads/carried-here)"
+}
+
+keepsWhatNeitherTheCanonicalNorARemoteHolds() {
+  canonical=$(makeCanonical canonicallacks)
+  git -C "$canonical" checkout -q -b carried-here
+  printf 'carried\n' > "$canonical/carried.txt"
+  git -C "$canonical" add carried.txt && git -C "$canonical" commit -qm 'carried into every clone'
+  git -C "$canonical" checkout -q main
+  runIn "$canonical" new lane >/dev/null 2>&1
+  git -C "$canonical-lane" checkout -q carried-here
+  printf 'only the clone\n' > "$canonical-lane/carried.txt"
+  git -C "$canonical-lane" commit -qam 'only this clone has it'
+  git -C "$canonical-lane" checkout -q lane
+
+  expectWorkKeptOn "$canonical" 'branch carried-here'
+}
+
+prunesWhenEveryBranchIsMergedOrPushed() {
+  canonical=$(makeCanonical everybranch)
+  runIn "$canonical" new lane >/dev/null 2>&1
+  git -C "$canonical-lane" checkout -q -b pushed-work
+  printf 'one\npushed\n' > "$canonical-lane/file.txt"
+  git -C "$canonical-lane" commit -qam 'pushed, not merged'
+  git -C "$canonical-lane" push -q origin pushed-work
+  git -C "$canonical-lane" checkout -q -b landed-work lane
+  printf 'landed\n' > "$canonical-lane/landed.txt"
+  git -C "$canonical-lane" add landed.txt && git -C "$canonical-lane" commit -qm 'landed on main'
+  git -C "$canonical-lane" push -q origin HEAD:main
+  git -C "$canonical-lane" checkout -q lane
+
+  preview=$(runIn "$canonical" prune 2>&1)
+  expectContains 'a clone whose every branch is merged or pushed is still called merged' "$preview" 'merged, nothing to lose'
+  runIn "$canonical" prune --remove >/dev/null 2>&1
+  expectNoPath 'and prune --remove takes it' "$canonical-lane"
+}
+
+forgetsABranchThatLandedSquashed() {
+  canonical=$(makeCanonical squashedbranch)
+  root=$(dirname "$canonical")
+  runIn "$canonical" new lane >/dev/null 2>&1
+  git -C "$canonical-lane" checkout -q -b squashed-work
+  printf 'one\nfirst half\n' > "$canonical-lane/file.txt"
+  git -C "$canonical-lane" commit -qam 'first half'
+  printf 'one\nfirst half\nsecond half\n' > "$canonical-lane/file.txt"
+  git -C "$canonical-lane" commit -qam 'second half'
+  git clone -q "$root/origin" "$root/merger" 2>/dev/null
+  cp "$canonical-lane/file.txt" "$root/merger/file.txt"
+  git -C "$root/merger" commit -qam 'both halves, squashed'
+  git -C "$root/merger" push -q origin main
+  git -C "$canonical-lane" checkout -q lane
+  git -C "$canonical" fetch -q origin
+
+  listing=$(runIn "$canonical" list 2>&1 | grep lane)
+  expectContains 'a branch not checked out whose change landed squashed counts nothing unpushed' "$listing" 'unpushed=0'
+  preview=$(runIn "$canonical" prune 2>&1)
+  expectContains 'and prune still calls the clone merged' "$preview" 'merged, nothing to lose'
+}
+
 forgetsWorkThatHistoryRewrote() {
   canonical=$(makeCanonical rewriting)
   root=$(dirname "$canonical")
@@ -899,6 +1027,13 @@ for testName in \
   refusesToLoseTheCommitAPointerRecords \
   refusesToLoseWorkOnABranchWithNoUpstream \
   forgetsWorkThatLandedSquashed \
+  keepsWorkOnABranchNotCheckedOut \
+  keepsWorkBehindADetachedHead \
+  keepsWorkOnABranchInsideASubmodule \
+  prunesACloneCarryingOnlyWhatTheCanonicalHolds \
+  keepsWhatNeitherTheCanonicalNorARemoteHolds \
+  prunesWhenEveryBranchIsMergedOrPushed \
+  forgetsABranchThatLandedSquashed \
   forgetsWorkThatHistoryRewrote \
   stillRefusesWorkUpstreamLacks \
   keepsWhatItArchives \
