@@ -222,7 +222,9 @@ checked out counts the same as one on the branch it has.
 `unpushed` is judged against what the canonical's remote holds now, because a
 clone's own view of its remote is only as fresh as its last fetch. A commit whose
 change already landed on the upstream's default branch under another id, squashed
-with its neighbours or rewritten with the history, is not counted.
+with its neighbours or rewritten with the history, is not counted. Neither is a
+commit the canonical holds on a branch, a tag or its HEAD, in the checkout or in
+the matching submodule, since removing the clone leaves it where it was.
 
 ### What the disk figures mean
 
@@ -425,7 +427,7 @@ its pointer has been committed, and it is the copy no remote holds:
 
 ```
 $ gitto remove auth-fix
-gitto: auth-fix holds 1 commits no remote has, on:
+gitto: auth-fix holds 1 commits no remote has and the canonical lacks, on:
         a detached HEAD in vendor/payments
       push them, or keep them with 'gitto remove auth-fix --archive'.
 ```

@@ -607,7 +607,7 @@ commitsUpstreamLacks() {
     upstreamRef=$(upstreamDefaultIn "$repositoryPath" "$upstreamPath") || true
   fi
   localTipsOf "$repositoryPath" | while IFS= read -r tip; do
-    changesMissingFrom "$repositoryPath" "$upstreamRef" "$(commitsNoRemoteReaches "$repositoryPath" "$tip" "$upstreamRefreshed")" "$tip" \
+    changesMissingFrom "$repositoryPath" "$upstreamRef" "$(commitsOnlyTheCloneHolds "$repositoryPath" "$tip" "$upstreamRefreshed")" "$tip" \
       | awk -v place="$(describeTip "$tip")$placeSuffix" 'NF { print $0 "\t" place }'
   done
 }
@@ -624,12 +624,12 @@ describeTip() {
   esac
 }
 
-commitsNoRemoteReaches() {
+commitsOnlyTheCloneHolds() {
   repositoryPath="$1"
   tip="$2"
   upstreamRefreshed="$3"
   if [ "$upstreamRefreshed" = yes ]; then
-    git -C "$repositoryPath" rev-list "$tip" --not --remotes --glob='refs/gitto/upstream/*' 2>/dev/null
+    git -C "$repositoryPath" rev-list "$tip" --not --remotes --glob='refs/gitto/upstream/*' --glob='refs/gitto/canonical/*' 2>/dev/null
   else
     git -C "$repositoryPath" rev-list "$tip" --not --remotes 2>/dev/null
   fi
@@ -640,7 +640,9 @@ refreshUpstreamIn() {
   upstreamPath="$2"
   [ -n "$upstreamPath" ] && [ -d "$upstreamPath" ] || return 1
   [ "$(cd "$repositoryPath" && pwd -P)" != "$(cd "$upstreamPath" && pwd -P)" ] || return 1
-  git -C "$repositoryPath" fetch -q --no-recurse-submodules "$upstreamPath" '+refs/remotes/*:refs/gitto/upstream/*' 2>/dev/null
+  git -C "$repositoryPath" fetch -q --prune --no-recurse-submodules "$upstreamPath" \
+    '+refs/remotes/*:refs/gitto/upstream/*' '+refs/heads/*:refs/gitto/canonical/heads/*' \
+    '+refs/tags/*:refs/gitto/canonical/tags/*' '+HEAD:refs/gitto/canonical/HEAD' 2>/dev/null
 }
 
 upstreamDefaultIn() {
@@ -850,7 +852,7 @@ recordUncommittedWork() {
 }
 
 holdsWorkUpstreamLacks() {
-  [ -n "$(git -C "$1" rev-list -n 1 --all --not --remotes --glob='refs/gitto/upstream/*' 2>/dev/null)" ]
+  [ -n "$(git -C "$1" rev-list -n 1 --exclude='refs/gitto/canonical/*' --all --not --remotes --glob='refs/gitto/upstream/*' 2>/dev/null)" ]
 }
 
 bundleRepositoryInto() {
@@ -858,7 +860,7 @@ bundleRepositoryInto() {
   bundleFile="$2"
   recordUncommittedWork "$repositoryPath" || return 1
   holdsWorkUpstreamLacks "$repositoryPath" || return 0
-  git -C "$repositoryPath" bundle create "$bundleFile" --all --not --remotes --glob='refs/gitto/upstream/*' >/dev/null 2>&1 || return 1
+  git -C "$repositoryPath" bundle create "$bundleFile" --exclude='refs/gitto/canonical/*' --all --not --remotes --glob='refs/gitto/upstream/*' >/dev/null 2>&1 || return 1
   git -C "$repositoryPath" bundle verify "$bundleFile" >/dev/null 2>&1
 }
 
@@ -951,7 +953,7 @@ $(echo "$hostedElsewhere" | sed 's/^/        /')
 $(statusEverywhere "$clonePath" | head -5 | sed 's/^/        /')
       commit them, or keep them with 'gitto remove $cloneName --archive'."
   unpushedWork=$(unpushedWorkOf "$clonePath" "$canonicalPath")
-  [ -z "$unpushedWork" ] || fail "$cloneName holds $(countCommitsIn "$unpushedWork") commits no remote has, on:
+  [ -z "$unpushedWork" ] || fail "$cloneName holds $(countCommitsIn "$unpushedWork") commits no remote has and the canonical lacks, on:
 $(placesHoldingCommitsIn "$unpushedWork" | sed 's/^/        /')
       push them, or keep them with 'gitto remove $cloneName --archive'."
 

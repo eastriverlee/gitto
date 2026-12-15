@@ -794,6 +794,48 @@ keepsWorkOnABranchInsideASubmodule() {
   expectWorkKeptOn "$canonical" 'branch spike in vendor/dependency'
 }
 
+prunesACloneCarryingOnlyWhatTheCanonicalHolds() {
+  canonical=$(makeCanonicalWithATwoCommitSubmodule canonicalholds)
+  git -C "$canonical" checkout -q -b kept-here
+  printf 'one\nonly in the canonical\n' > "$canonical/file.txt"
+  git -C "$canonical" commit -qam 'only the canonical has it'
+  git -C "$canonical" tag tagged-here
+  git -C "$canonical" checkout -q main
+  git -C "$canonical" branch -q -D kept-here
+  git -C "$canonical/vendor/dependency" checkout -q -b kept-in-dependency
+  printf 'only in the canonical\n' > "$canonical/vendor/dependency/file.txt"
+  git -C "$canonical/vendor/dependency" commit -qam 'only the canonical has it'
+  git -C "$canonical/vendor/dependency" checkout -q --detach HEAD~1
+  git -C "$canonical" checkout -q -b carried-here
+  printf 'carried\n' > "$canonical/carried.txt"
+  git -C "$canonical" add carried.txt && git -C "$canonical" commit -qm 'carried into every clone'
+  git -C "$canonical" checkout -q main
+  runIn "$canonical" new lane >/dev/null 2>&1
+  git -C "$canonical-lane" branch -q from-tag tagged-here
+
+  preview=$(runIn "$canonical" prune 2>&1)
+  expectContains 'a clone carrying only commits the canonical holds is called merged' "$preview" 'merged, nothing to lose'
+  runIn "$canonical" prune --remove >/dev/null 2>&1
+  expectNoPath 'and prune --remove takes it' "$canonical-lane"
+  expectEqual 'while the canonical keeps its branch' 'carried-here' \
+    "$(git -C "$canonical" for-each-ref --format='%(refname:short)' refs/heads/carried-here)"
+}
+
+keepsWhatNeitherTheCanonicalNorARemoteHolds() {
+  canonical=$(makeCanonical canonicallacks)
+  git -C "$canonical" checkout -q -b carried-here
+  printf 'carried\n' > "$canonical/carried.txt"
+  git -C "$canonical" add carried.txt && git -C "$canonical" commit -qm 'carried into every clone'
+  git -C "$canonical" checkout -q main
+  runIn "$canonical" new lane >/dev/null 2>&1
+  git -C "$canonical-lane" checkout -q carried-here
+  printf 'only the clone\n' > "$canonical-lane/carried.txt"
+  git -C "$canonical-lane" commit -qam 'only this clone has it'
+  git -C "$canonical-lane" checkout -q lane
+
+  expectWorkKeptOn "$canonical" 'branch carried-here'
+}
+
 prunesWhenEveryBranchIsMergedOrPushed() {
   canonical=$(makeCanonical everybranch)
   runIn "$canonical" new lane >/dev/null 2>&1
@@ -988,6 +1030,8 @@ for testName in \
   keepsWorkOnABranchNotCheckedOut \
   keepsWorkBehindADetachedHead \
   keepsWorkOnABranchInsideASubmodule \
+  prunesACloneCarryingOnlyWhatTheCanonicalHolds \
+  keepsWhatNeitherTheCanonicalNorARemoteHolds \
   prunesWhenEveryBranchIsMergedOrPushed \
   forgetsABranchThatLandedSquashed \
   forgetsWorkThatHistoryRewrote \
