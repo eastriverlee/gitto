@@ -694,7 +694,7 @@ diskKilobytesOf() {
 }
 
 modifiedEpochOf() {
-  stat -f %m "$1" 2>/dev/null || stat -c %Y "$1" 2>/dev/null || echo 0
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
 }
 
 lastActivityEpochOf() {
@@ -1166,7 +1166,7 @@ siblingHolding() {
   markerPath="$1"
   wantedText="$2"
   shift 2
-  { echo "$canonicalPath"; eachClone "$canonicalPath"; } | while IFS= read -r siblingPath; do
+  { echo "$canonicalPath"; eachClone "$canonicalPath"; } 2>/dev/null | while IFS= read -r siblingPath; do
     [ "$siblingPath" != "$checkoutPath" ] || continue
     [ "$(cat "$siblingPath/$markerPath" 2>/dev/null)" = "$wantedText" ] || continue
     holdsEveryPath=yes
@@ -1338,7 +1338,8 @@ sub linuxBlockMap {
   my ($handle, $size) = @_;
   my ($offset, @extents) = (0);
   while ($offset < $size) {
-    my $request = pack('Q Q L L L L', $offset, $size - $offset, 0, 0, 128, 0) . "\0" x (56 * 128);
+    my $flushFirst = 1;
+    my $request = pack('Q Q L L L L', $offset, $size - $offset, $flushFirst, 0, 128, 0) . "\0" x (56 * 128);
     ioctl($handle, 0xC020660B, $request) or return;
     my $count = unpack 'x20 L', $request or return;
     for my $index (0 .. $count - 1) {
@@ -1618,7 +1619,7 @@ cleanUp() {
 cleanupIsDue() {
   canonicalPath="$1"
   [ "$(git -C "$canonicalPath" config --type=bool --get gitto.cleanup 2>/dev/null)" != false ] || return 1
-  [ -n "$(eachClone "$canonicalPath" | head -1)" ] || return 1
+  [ -n "$(eachClone "$canonicalPath")" ] || return 1
   [ $(( $(date +%s) - $(modifiedEpochOf "$(cleanupRecordOf "$canonicalPath")/started") )) -ge 86400 ]
 }
 
