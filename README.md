@@ -107,7 +107,8 @@ local branch as well, so work left on a branch nobody has checked out stops the
 removal too. `remove --archive` and
 `prune --stale <days>` take one anyway, bundling into `/tmp` the commits the
 origin lacks and reading each bundle back before anything is
-deleted.
+deleted. A clone some process is running in stays either way, and the refusal
+names the process.
 
 What a clone built goes on being useful. Before it is removed, every ignored
 path it holds that the canonical lacks moves into the canonical. That is a

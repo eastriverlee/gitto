@@ -327,6 +327,15 @@ its branches, a clone on a branch that is not merged, and a clone whose
 submodules host the history of worktrees living outside it. Each of those is what `remove` refuses, and `prune`
 refuses the same things without saying a word about them.
 
+A clone some process has as its working directory stays too, with or without
+`--stale`, and `prune` names the process:
+
+```
+$ gitto prune
+storefront-auth-fix  auth-fix  left alone while claude (87968) runs in it
+nothing to prune
+```
+
 ### The ones nobody came back to
 
 An agent that stopped halfway leaves a clone that is dirty, unmerged and never
@@ -414,6 +423,20 @@ $ gitto remove auth-fix
 gitto: auth-fix hosts the history of worktrees that live outside it:
         /Users/you/work/storefront-docs
       removing it would leave each of them without a repository.
+```
+
+A clone that is the working directory of a running process, at any depth. A
+session left open in a clone whose work has merged looks finished to git, so
+this is read from the processes themselves: `/proc` on Linux, `lsof` on macOS.
+Both show the processes of the user running `gitto`. `--archive` does not
+override it.
+
+```
+$ gitto remove auth-fix
+gitto: auth-fix is the working directory of 2 running processes:
+        claude (87968)
+        zsh (23023)
+      quit them first. removing it would leave each of them nowhere to work.
 ```
 
 A submodule checked out on a commit other than the one its pointer records is

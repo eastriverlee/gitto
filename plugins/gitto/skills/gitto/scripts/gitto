@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-gittoVersion=0.6.1
+gittoVersion=0.6.2
 
 updateInstalledScript() {
   runningScript=$0
@@ -803,6 +803,44 @@ worktreesHostedOutside() {
     done
 }
 
+workingDirectoriesOfProcesses() {
+  if [ ! -e /proc/self/cwd ]; then
+    lsof -w -d cwd -F pRcn 2>/dev/null | awk '
+      /^p/ { process = substr($0, 2) }
+      /^R/ { parent = substr($0, 2) }
+      /^c/ { command = substr($0, 2) }
+      /^n/ { print process "\t" parent "\t" command "\t" substr($0, 2) }'
+    return 0
+  fi
+  for processDirectory in /proc/[0-9]*; do
+    workingDirectory=$(readlink "$processDirectory/cwd" 2>/dev/null) || continue
+    parentProcess=$(sed -n 's/^PPid:[[:space:]]*//p' "$processDirectory/status" 2>/dev/null) || continue
+    commandName=$(cat "$processDirectory/comm" 2>/dev/null) || continue
+    printf '%s\t%s\t%s\t%s\n' "${processDirectory#/proc/}" "$parentProcess" "$commandName" "$workingDirectory"
+  done
+}
+
+processesInside() {
+  [ -e /proc/self/cwd ] || command -v lsof >/dev/null 2>&1 \
+    || fail "cannot tell what is running in $(basename "$1") without lsof, so it is still there"
+  workingDirectoriesOfProcesses | occupiedPath=$(absolutePathOf "$1") ownProcess=$$ awk -F '\t' '
+    function belongsToThisRun(process) {
+      while (process > 1 && process in parents) {
+        if (process == ENVIRON["ownProcess"]) return 1
+        process = parents[process]
+      }
+      return 0
+    }
+    { parents[$1] = $2; commands[$1] = $3; directories[$1] = $4 }
+    END {
+      occupied = ENVIRON["occupiedPath"]
+      for (process in directories) {
+        if (index(directories[process] "/", occupied "/") != 1) continue
+        if (!belongsToThisRun(process)) print commands[process] " (" process ")"
+      }
+    }' | sort
+}
+
 markerTargetOf() {
   worktreePath="$1"
   [ -f "$worktreePath/.git" ] || return 1
@@ -941,6 +979,11 @@ removeClone() {
 $(echo "$hostedElsewhere" | sed 's/^/        /')
       removing it would leave each of them without a repository."
 
+  occupants=$(processesInside "$clonePath")
+  [ -z "$occupants" ] || fail "$cloneName is the working directory of $(echo "$occupants" | wc -l | tr -d ' ') running processes:
+$(echo "$occupants" | head -5 | sed 's/^/        /')
+      quit them first. removing it would leave each of them nowhere to work."
+
   if [ "$archiving" = yes ]; then
     archivePath=$(archiveClone "$clonePath" "$cloneName" "$canonicalPath")
     deleteClone "$clonePath" "$canonicalPath"
@@ -1024,6 +1067,11 @@ pruneClones() {
       reason="untouched for $(humanAge "$idleSeconds"), and it still holds work"
       holdsWork=yes
     else
+      continue
+    fi
+    occupants=$(processesInside "$clonePath")
+    if [ -n "$occupants" ]; then
+      echo "$(basename "$clonePath")  $(branchOf "$clonePath")  left alone while $(echo "$occupants" | head -1) runs in it"
       continue
     fi
     found=yes
