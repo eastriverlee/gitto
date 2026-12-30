@@ -344,12 +344,20 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 					</Prose>
 					<CodeSample sample={code.refuseSubmodule} />
 					<Prose>
-						<code>--archive</code> takes it anyway. The checkout and every submodule are bundled beside the
-						canonical, work that was never committed is committed into the bundle, and every bundle is read
-						back before anything is deleted. <code>prune --stale 7</code> does the same for the lanes an
-						agent walked away from.
+						<code>--archive</code> takes it anyway. The commits the origin lacks, in the checkout and every
+						submodule, are bundled into <code>/tmp</code>, work that was never committed is committed into
+						the bundle, and every bundle is read back before anything is deleted. The system clears{' '}
+						<code>/tmp</code> in its own time, and <code>GITTO_ARCHIVE</code> names somewhere that lasts.{' '}
+						<code>prune --stale 7</code> does the same for the lanes an agent walked away from.
 					</Prose>
 					<CodeSample sample={code.archive} />
+					<Prose>
+						A lane whose work has landed goes by itself. At most once a day, <code>cleanup</code> removes the
+						clones that are merged, pushed, clean and untouched for seven days, and points the large files
+						the others built alike at the same blocks. <code>gitto keep</code> spares a clone, and{' '}
+						<code>git config gitto.cleanup false</code> in the canonical turns the daily run off.
+					</Prose>
+					<CodeSample sample={code.cleanup} />
 				</Section>
 
 				<Section heading="Several at once">
@@ -394,8 +402,9 @@ export default function Home({ loaderData }: Route.ComponentProps) {
 
 				<Section heading="Install">
 					<Prose>
-						One POSIX shell script, no runtime. It goes in <code>~/.local/bin</code>, and it needs nothing
-						but <code>git</code> and a filesystem that can share blocks.
+						One POSIX shell script, no runtime. It goes in <code>~/.local/bin</code>, and it needs{' '}
+						<code>git</code> and a filesystem that can share blocks. <code>cleanup</code> also uses{' '}
+						<code>perl</code>, which macOS and most Linux distributions carry.
 					</Prose>
 					<CodeSampleTabs tabs={loaderData.installTabs} />
 					<Prose className="text-fd-muted-foreground text-sm">

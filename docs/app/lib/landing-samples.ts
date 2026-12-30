@@ -37,13 +37,19 @@ storefront-search        feat/search-ranking    dirty=3     unpushed=2   idle=6d
 	},
 	refuseSubmodule: {
 		code: 'gitto remove auth-fix',
-		output: `gitto: auth-fix holds 1 commits no remote has, in it or in a submodule.
+		output: `gitto: auth-fix holds 1 commits no remote has and the canonical lacks, on:
+        a detached HEAD in vendor/payments
       push them, or keep them with 'gitto remove auth-fix --archive'.`,
 	},
 	archive: {
 		code: 'gitto remove spike-oauth --archive',
 		output: `removed storefront-spike-oauth, and what it held is in
-  /Users/you/work/storefront.gitto-archive/spike-oauth-20260925-104233`,
+  /tmp/gitto-archive/Users-you-work-storefront/spike-oauth-20260925-104233`,
+	},
+	cleanup: {
+		code: 'gitto cleanup',
+		output: `freed 5 GB by sharing files the clones held twice
+removed storefront-auth-fix, whose work has landed`,
 	},
 	waiting: {
 		code: 'gitto new auth-fix',
