@@ -36,9 +36,10 @@ disk.
 ## What it is not
 
 It does not replace `git clone`, which is how a repository reaches a machine
-for the first time. It does not sync, watch or merge anything. It never writes
-to the canonical checkout, and it never reaches the network except through the
-`git fetch` that `new` runs before it picks a base.
+for the first time. It never merges your work or pushes it anywhere, and it
+reaches the network only through `git fetch`. It writes to the canonical in two
+cases: moving it forward to its upstream, and taking in what a removed clone had
+built.
 
 ## Setting up the shell
 
@@ -301,6 +302,93 @@ hands three-week-old dependencies to every lane you open. Nothing breaks loudly
 when that happens; the install you thought you had skipped comes back. `list`
 prints the distance on its first line so the drift stays visible.
 
+## cleanup
+
+```
+gitto cleanup [--preview]
+```
+
+Removes the clones that are finished and makes the remaining ones share what they
+hold twice. It runs by itself, so this is for when you want it now.
+
+```
+$ gitto cleanup
+freed 5 GB by sharing files the clones held twice
+removed storefront-auth-fix, whose work has landed
+left storefront-spike-oauth alone: untouched for 23 days, and it holds commits nobody pushed
+```
+
+`--preview` prints the same lines with "would" in them and changes nothing.
+
+### When it runs by itself
+
+When a session starts in the project, through the plugin, and when `gitto new`
+makes a clone. It goes to the background at low priority and starts at most once
+in 24 hours. The next session is told what it did, in a note written for the agent
+to pass on. An old clone that still holds work is mentioned once.
+
+```sh
+git config gitto.cleanup false   # in the canonical: only when asked
+```
+
+### What counts as finished
+
+All of these at once: nobody touched it for seven days, its work is merged,
+nothing in it is uncommitted or unpushed, no process has it as a working
+directory, it hosts no worktree, nobody kept it, and every text file git ignores
+by name reads the same as the canonical's. The last one is for `.env` and its
+relatives, which exist nowhere else once the clone is gone. Files inside a
+directory git ignores as a whole, such as `node_modules`, are not compared.
+
+### What sharing does
+
+A clone begins by sharing every block with the canonical. Then each one installs
+and builds, and the same bytes land on disk once per clone. `cleanup` reads the
+files of 256 KB and up in every clone, compares the ones of equal size, and points
+those with equal contents at one set of blocks. Their paths, modes and times stay.
+Files in `.git` are left out.
+
+On Linux the kernel does this in one step, comparing and sharing while it holds
+both files. macOS has no such call, so there a file is replaced by a clone of its
+twin. To keep that from losing a write, `cleanup` skips a file changed in the last
+day or open in any process of yours, keeps the original aside while it swaps, and
+puts it back when a process opened or changed it meanwhile. A file open only in
+another user's process is not seen. `GITTO_SETTLED_SECONDS` changes the day.
+
+### The canonical
+
+When it is behind its upstream, has no uncommitted changes to tracked files and
+nobody is working in it, `cleanup` moves it forward. It runs neither
+`.gitto-refresh` nor git hooks, since that code may have arrived in the same fetch.
+`gitto sync` runs both.
+
+## keep
+
+```
+gitto keep <name> [--off]
+```
+
+Leaves a clone out of `cleanup` and `prune`, however old and merged it is.
+`remove` still takes it, since that names it. `--off` makes it like any other.
+
+## reuse
+
+```
+gitto reuse --when <file> <text> <path>...
+```
+
+Looks through the canonical and its clones for one whose `<file>` holds exactly
+`<text>`, and copies each `<path>` from it, sharing blocks, with `<file>` last.
+Exits non-zero and changes nothing when none does. For a script that is about to
+build something slow and records what it built:
+
+```sh
+gitto reuse --when vendor/engine/REVISION "$wanted" vendor/engine/bin || build_engine
+```
+
+Paths are relative to the root of the checkout. It works from a git worktree of a
+clone as well.
+
 ## prune
 
 ```
@@ -322,7 +410,7 @@ run 'gitto prune --remove' to delete these
 
 ### What it leaves alone
 
-A clone with uncommitted changes, a clone with commits no remote has on any of
+A clone somebody kept with `gitto keep`, a clone with uncommitted changes, a clone with commits no remote has on any of
 its branches, a clone on a branch that is not merged, and a clone whose
 submodules host the history of worktrees living outside it. Each of those is what `remove` refuses, and `prune`
 refuses the same things without saying a word about them.

@@ -1,6 +1,6 @@
 ---
 name: gitto
-description: Make a second, independent checkout of a repository that already has its submodules, node_modules, build output and local configuration in place, for free. Use when work needs its own checkout, when several tasks or agents run on one repository at once, when reaching for `git worktree`, when a checkout is needed only until the work merges, or when asked where a clone came from or whether one is safe to delete.
+description: Make a second, independent checkout of a repository that already has its submodules, node_modules, build output and local configuration in place, for free. Use when work needs its own checkout, when several tasks or agents run on one repository at once, when reaching for `git worktree`, when a checkout is needed only until the work merges, or when asked where a clone came from or whether one is safe to delete. Also use when someone says the project takes too much disk, wants old copies cleaned up, or wants one kept.
 ---
 
 # gitto
@@ -18,6 +18,21 @@ nothing until either side writes, and then repoints what the move broke.
 
 Measured on a 13 GB checkout with four submodules: 21 seconds, 60 MB of real
 disk, `node_modules` and a 2.4 GB prebuilt dependency already in place.
+
+## Speaking with the person
+
+The person may never open a terminal. Run the commands yourself and say what
+happened in their language and in plain words: a clone is "a copy of the
+project", the canonical is "the original", and a cleanup "freed 12 GB and removed
+two finished copies". Give no command to type. Ask only when work could be lost,
+and then say what the work is.
+
+| they say | run |
+| --- | --- |
+| "do these two things at once" | `gitto new` for each |
+| "why is this so big", "clean up", "I am out of disk" | `gitto cleanup` |
+| "keep this copy" | `gitto keep <name>` |
+| "throw that one away" | `gitto remove <name>`, and read a refusal back as a question |
 
 ## When to reach for it
 
@@ -37,6 +52,10 @@ Do not reach for it to read a different revision. `git show`, `git diff` and
     gitto new <name> [<base>]   make a clone of the canonical checkout
     gitto list [--measure]      show every clone, how idle it is, what it cost
     gitto remove <name>         remove a clone holding nothing unpushed
+    gitto cleanup [--preview]   drop finished clones, share what the rest hold twice
+    gitto keep <name> [--off]   leave a clone out of every cleanup
+    gitto reuse --when <file> <text> <path>...
+                                take built files from a clone that already has them
     gitto prune [--stale <days>] [--remove]
                                 drop the lanes nobody came back to
     gitto doctor [<name>]       report what points outside a clone, and what it hosts
@@ -84,6 +103,31 @@ archive holds what git tracks, so ignored build output is not in it.
 Removing a clone first moves into the canonical every ignored path the clone
 holds and the canonical lacks, so build output made in a lane outlives it. A path
 the canonical already has is left alone, and so is one that names the clone.
+
+## Cleaning up
+
+Cleanup runs by itself, at most once a day and in the background, when a session
+starts in the project and when `gitto new` makes a clone. When it did something
+worth saying, the next session's context carries a note. Pass that on in a
+sentence.
+
+It removes a clone only when nobody touched it for seven days, its work is merged,
+nothing in it is uncommitted or unpushed, no process runs in it, nobody kept it,
+and no settings file git ignores, such as `.env`, differs from the canonical's.
+Clones that are old and fail one of those are named and left alone. Offer to
+commit and push what such a clone holds. Remove one only when the person says so.
+
+It also finds files of 256 KB and up that hold the same bytes in two clones and
+makes them share blocks again. Nothing changes for whoever reads them. A file
+changed within the last day, or one a process has open, waits for another day.
+
+A clone somebody returns to for weeks should be kept: `gitto keep <name>`.
+`git config gitto.cleanup false` in the canonical turns the automatic runs off.
+
+A script that builds something slow can ask the other clones first. `reuse`
+exits non-zero when none of them has it:
+
+    gitto reuse --when vendor/engine/REVISION "$wanted" vendor/engine/bin || build
 
 ## Several at once
 
