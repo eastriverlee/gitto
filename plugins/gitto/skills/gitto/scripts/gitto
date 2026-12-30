@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-gittoVersion=0.6.2
+gittoVersion=0.7.0
 
 updateInstalledScript() {
   runningScript=$0
@@ -48,6 +48,12 @@ usage: gitto <command> [arguments]
       --measure               walk each one and report what it allocates now
   gitto remove <name>         remove a clone holding nothing unpushed
       --archive               bundle what it holds beside the canonical first
+  gitto cleanup               drop finished clones and share what the rest hold twice
+      --preview               say what that would do, and change nothing
+  gitto keep <name>           leave this clone out of every cleanup
+      --off                   let cleanup have it again
+  gitto reuse --when <file> <text> <path>...
+                              take built files from a clone whose <file> holds <text>
   gitto prune [--remove]      list clones whose work is merged, or remove them
       --stale <days>          include ones untouched that long, archiving their work
   gitto doctor [<name>]       report references pointing outside a clone
@@ -503,7 +509,7 @@ createClone() {
   freeKilobytesBeforeClone=$(freeKilobytesIn "$(dirname "$canonicalPath")")
   copyTreeCheaply "$cloneKind" "$canonicalPath" "$clonePath"
   freeKilobytesAfterClone=$(freeKilobytesIn "$(dirname "$canonicalPath")")
-  rm -rf "$(lockDirectoryOf "$clonePath")"
+  rm -rf "$(lockDirectoryOf "$clonePath")" "$(cleanupRecordOf "$clonePath")"
 
   detachInheritedWorktrees "$clonePath"
   dropNestedWorktrees "$clonePath" "$nestedWorktrees"
@@ -541,6 +547,7 @@ createClone() {
   reportCanonicalReferences "$clonePath" "$canonicalPath" || true
   [ -z "$staleness" ] || echo "$staleness"
   echo "  branch $branchName on $baseRevision, $(git -C "$clonePath" submodule status --recursive | wc -l | tr -d ' ') submodules, $(humanKilobytes "$clonedKilobytes") of disk"
+  startCleanupInBackground "$canonicalPath"
   echo "$clonePath"
 }
 
@@ -1057,6 +1064,7 @@ pruneClones() {
   found=no
   for clonePath in $(eachClone "$canonicalPath"); do
     [ -z "$(worktreesHostedOutside "$clonePath")" ] || continue
+    ! isKept "$clonePath" || continue
     cloneName=$(shortNameOf "$clonePath" "$canonicalPath")
     idleSeconds=$(idleSecondsOf "$clonePath")
     holdsWork=no
@@ -1090,6 +1098,13 @@ pruneClones() {
   [ "$removing" = yes ] || echo "run 'gitto prune --remove' to delete these"
 }
 
+moveForward() {
+  movedPath="$1"
+  shift
+  git -C "$movedPath" "$@" merge --ff-only --quiet '@{upstream}' || return 1
+  git -C "$movedPath" "$@" submodule update --quiet --init --recursive
+}
+
 syncCanonical() {
   canonicalPath=$(resolveCanonical)
   requireIndependentCheckout "$canonicalPath"
@@ -1099,11 +1114,10 @@ syncCanonical() {
   if [ "$behindCount" -eq 0 ]; then
     echo "canonical $(basename "$canonicalPath") is up to date"
   else
-    git -C "$canonicalPath" merge --ff-only --quiet '@{upstream}' \
+    moveForward "$canonicalPath" \
       || fail "the canonical cannot move $behindCount commits forward.
       it holds commits its upstream does not, or local changes the move would
       overwrite. git said why just above."
-    git -C "$canonicalPath" submodule update --quiet --init --recursive
     echo "canonical $(basename "$canonicalPath") moved $behindCount commits forward"
   fi
   if [ -f "$canonicalPath/.gitto-refresh" ]; then
@@ -1113,6 +1127,523 @@ syncCanonical() {
     echo "  a .gitto-refresh script in the canonical would rebuild what a clone inherits"
   fi
   releaseCanonicalLock
+}
+
+cleanupRecordOf() {
+  echo "$1/.git/gitto-cleanup"
+}
+
+isKept() {
+  [ "$(git -C "$1" config --local --type=bool --get gitto.keep 2>/dev/null)" = true ]
+}
+
+keepClone() {
+  cloneName=$(withoutFlags "$@" | head -1)
+  [ -n "$cloneName" ] || printUsage
+  canonicalPath=$(resolveCanonical)
+  clonePath="$canonicalPath-$cloneName"
+  [ -f "$clonePath/.gitto" ] || fail "not a gitto: $clonePath"
+  if [ "$(readFlag --off "$@")" = yes ]; then
+    git -C "$clonePath" config --local --unset gitto.keep || true
+    echo "$cloneName can be cleaned up once its work has landed"
+  else
+    git -C "$clonePath" config --local gitto.keep true
+    echo "$cloneName stays until 'gitto keep $cloneName --off' or 'gitto remove $cloneName'"
+  fi
+}
+
+familyCanonicalOf() {
+  commonGitDirectory=$(cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null && pwd -P) || return 1
+  mainCheckout=$(dirname "$commonGitDirectory")
+  [ "$commonGitDirectory" = "$mainCheckout/.git" ] || return 1
+  if [ -f "$mainCheckout/.gitto" ]; then
+    mainCheckout=$(cat "$mainCheckout/.gitto")
+  fi
+  [ -d "$mainCheckout/.git" ] && echo "$mainCheckout"
+}
+
+siblingHolding() {
+  markerPath="$1"
+  wantedText="$2"
+  shift 2
+  { echo "$canonicalPath"; eachClone "$canonicalPath"; } | while IFS= read -r siblingPath; do
+    [ "$siblingPath" != "$checkoutPath" ] || continue
+    [ "$(cat "$siblingPath/$markerPath" 2>/dev/null)" = "$wantedText" ] || continue
+    holdsEveryPath=yes
+    for wantedPath in "$@"; do
+      [ -e "$siblingPath/$wantedPath" ] || holdsEveryPath=no
+    done
+    [ "$holdsEveryPath" = yes ] || continue
+    echo "$siblingPath"
+    return 0
+  done
+}
+
+copySharingBlocks() {
+  case "$(uname -s)" in
+    Darwin) /bin/cp -c -R -p "$1" "$2" ;;
+    *) cp -a --reflink=auto "$1" "$2" ;;
+  esac
+}
+
+reuseFromSibling() {
+  [ "${1:-}" = --when ] && [ $# -ge 4 ] || printUsage
+  markerPath="$2"
+  wantedText="$3"
+  shift 3
+  checkoutPath=$(repositoryRootOf "$PWD") || fail "not inside a git repository"
+  canonicalPath=$(familyCanonicalOf "$checkoutPath") || return 1
+  siblingPath=$(siblingHolding "$markerPath" "$wantedText" "$@")
+  [ -n "$siblingPath" ] || return 1
+  for reusedPath in "$@" "$markerPath"; do
+    mkdir -p "$(dirname "$checkoutPath/$reusedPath")"
+    arrivingPath="$checkoutPath/$reusedPath.gitto-arriving"
+    rm -rf "$arrivingPath"
+    copySharingBlocks "$siblingPath/$reusedPath" "$arrivingPath" || { rm -rf "$arrivingPath"; return 1; }
+    rm -rf "${checkoutPath:?}/$reusedPath"
+    mv "$arrivingPath" "$checkoutPath/$reusedPath"
+  done
+  echo "reused $* from $(basename "$siblingPath")"
+}
+
+editedLocalFilesIn() {
+  clonePath="$1"
+  canonicalPath="$2"
+  git -C "$clonePath" -c core.quotePath=false ls-files --others --ignored --exclude-standard --directory 2>/dev/null |
+    while IFS= read -r ignoredPath; do
+      case "$ignoredPath" in */ | .gitto | *.log | *.tsbuildinfo) continue ;; esac
+      [ ! -L "$clonePath/$ignoredPath" ] && [ -f "$clonePath/$ignoredPath" ] && [ -f "$canonicalPath/$ignoredPath" ] || continue
+      ! cmp -s "$clonePath/$ignoredPath" "$canonicalPath/$ignoredPath" || continue
+      ! LC_ALL=C grep -Iq . "$clonePath/$ignoredPath" || echo "$ignoredPath"
+    done
+}
+
+whatACloneHolds() {
+  clonePath="$1"
+  canonicalPath="$2"
+  if [ "$(dirtyCountOf "$clonePath")" -gt 0 ]; then
+    echo "changes nobody committed"
+  elif [ "$(unpushedCountOf "$clonePath" "$canonicalPath")" -gt 0 ]; then
+    echo "commits nobody pushed"
+  elif ! mergedIntoUpstream "$clonePath" "$canonicalPath"; then
+    echo "work that has not been merged"
+  else
+    editedLocalFilesIn "$clonePath" "$canonicalPath" | sed -n '1s/^/its own version of /p'
+  fi
+}
+
+untouchedDaysBeforeCleanup=7
+
+cleanUpFinishedClones() {
+  intent="$1"
+  canonicalPath="$2"
+  eachClone "$canonicalPath" | while IFS= read -r clonePath; do
+    idleSeconds=$(idleSecondsOf "$clonePath")
+    [ "$idleSeconds" -ge $((untouchedDaysBeforeCleanup * 86400)) ] || continue
+    ! isKept "$clonePath" || continue
+    [ -z "$(worktreesHostedOutside "$clonePath")" ] || continue
+    [ -z "$(processesInside "$clonePath")" ] || continue
+    heldWork=$(whatACloneHolds "$clonePath" "$canonicalPath" </dev/null)
+    if [ -n "$heldWork" ]; then
+      printf 'holding\t%s\t%s\t%s\n' "$(basename "$clonePath")" "$((idleSeconds / 86400))" "$heldWork"
+      continue
+    fi
+    [ "$intent" = preview ] || ( deleteClone "$clonePath" "$canonicalPath" >/dev/null </dev/null ) || continue
+    printf 'finished\t%s\n' "$(basename "$clonePath")"
+  done
+}
+
+moveCanonicalWhenNobodyIsThere() {
+  canonicalPath="$1"
+  [ "$(behindCountOf "$canonicalPath")" -gt 0 ] || return 0
+  [ -z "$(git -C "$canonicalPath" status --porcelain --untracked-files=no)" ] || return 0
+  [ -z "$(processesInside "$canonicalPath")" ] || return 0
+  (
+    holdCanonicalAlone "$canonicalPath" "gitto cleanup"
+    moveForward "$canonicalPath" -c core.hooksPath=/dev/null
+    releaseCanonicalLock
+  ) >/dev/null 2>&1 || true
+}
+
+sharingProgram() {
+  cat <<'PERL'
+use strict;
+use warnings;
+use Digest::MD5 ();
+use File::Basename ();
+use Time::HiRes ();
+
+my ($intent, $settledSeconds, $canonical, @clones) = @ARGV;
+my $onMac = $^O eq 'darwin';
+my $settledBefore = time - $settledSeconds;
+my $device = (stat $canonical)[0];
+my $sampleBytes = 65536;
+my $swapsAtOnce = 200;
+my $stopping = 0;
+my ($freedBytes, $sharedFiles, $temporaryCount) = (0, 0, 0);
+my (%filesBySize, @pendingSwaps);
+$SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { $stopping = 1 };
+
+sub recoverInterruptedSwap {
+  my ($path) = @_;
+  my ($directory, $originalName) = $path =~ m{\A(.*)/\.gitto-sharing\.old\.\d+\.\d+\.(.*)\z}s
+    or return unlink $path;
+  return unlink $path if (lstat $path)[3] > 1;
+  rename $path, "$directory/$originalName";
+}
+
+sub listFiles {
+  my ($root, $isCanonical) = @_;
+  my @notQuarantined = $onMac ? ('!', '-xattrname', 'com.apple.quarantine') : ();
+  open my $listing, '-|', '/usr/bin/find', $root, '-xdev', '-name', '.git', '-prune', '-o', '-type', 'f',
+    '(', '-name', '.gitto-sharing.*', '-o', '-links', '1', '-size', '+511', @notQuarantined, ')', '-print0'
+    or return;
+  local $/ = "\0";
+  while (my $path = <$listing>) {
+    chomp $path;
+    if ($path =~ m{/\.gitto-sharing\.[^/]*\z}) {
+      recoverInterruptedSwap($path) if $intent eq 'share' && !$isCanonical;
+      next;
+    }
+    my @state = lstat $path or next;
+    next if $state[0] != $device || $state[12] == 0;
+    my $isSettled = $state[9] < $settledBefore && $state[10] < $settledBefore;
+    push @{$filesBySize{$state[7]}}, {
+      path => $path, state => \@state, isSettled => $isSettled, isReplaceable => $isSettled && !$isCanonical,
+    };
+  }
+}
+
+sub isUnchanged {
+  my ($file) = @_;
+  my @now = lstat $file->{path} or return 0;
+  return join(' ', @now[0, 1, 7, 9, 10]) eq join(' ', @{$file->{state}}[0, 1, 7, 9, 10]);
+}
+
+sub macBlockMap {
+  my ($handle, $size) = @_;
+  my ($offset, @extents) = (0);
+  while ($offset < $size) {
+    my $request = pack 'L q q', 0, $size - $offset, $offset;
+    fcntl($handle, 65, $request) or return;
+    my (undef, $length, $block) = unpack 'L q q', $request;
+    return if $length <= 0 || $block <= 0;
+    push @extents, "$block+$length";
+    $offset += $length;
+  }
+  return join ',', @extents;
+}
+
+sub linuxBlockMap {
+  my ($handle, $size) = @_;
+  my ($offset, @extents) = (0);
+  while ($offset < $size) {
+    my $request = pack('Q Q L L L L', $offset, $size - $offset, 0, 0, 128, 0) . "\0" x (56 * 128);
+    ioctl($handle, 0xC020660B, $request) or return;
+    my $count = unpack 'x20 L', $request or return;
+    for my $index (0 .. $count - 1) {
+      my ($logical, $block, $length) = unpack 'x' . (32 + 56 * $index) . ' Q Q Q', $request;
+      return if $block == 0;
+      push @extents, "$logical:$block+$length";
+      $offset = $logical + $length;
+    }
+  }
+  return join ',', @extents;
+}
+
+sub blockMapOf {
+  my ($path, $size) = @_;
+  open my $handle, '<:raw', $path or return;
+  return $onMac ? macBlockMap($handle, $size) : linuxBlockMap($handle, $size);
+}
+
+sub sampleOf {
+  my ($path, $size) = @_;
+  open my $handle, '<:raw', $path or return;
+  my $digest = Digest::MD5->new;
+  for my $offset (0, int(($size - $sampleBytes) / 2), $size - $sampleBytes) {
+    sysseek $handle, $offset, 0 or return;
+    defined sysread $handle, my $piece, $sampleBytes or return;
+    $digest->add($piece);
+  }
+  return $digest->hexdigest;
+}
+
+sub holdSameBytes {
+  my ($firstPath, $secondPath) = @_;
+  open my $first, '<:raw', $firstPath or return 0;
+  open my $second, '<:raw', $secondPath or return 0;
+  while (1) {
+    my $firstLength = sysread $first, my $firstPiece, 4194304;
+    my $secondLength = sysread $second, my $secondPiece, 4194304;
+    return 0 unless defined $firstLength && defined $secondLength && $firstPiece eq $secondPiece;
+    return 1 if $firstLength == 0;
+  }
+}
+
+sub openInodes {
+  open my $listing, '-|', 'lsof -w -n -P -F i 2>/dev/null' or return;
+  my %inodes = map { /^i(\d+)/ ? ($1 => 1) : () } <$listing>;
+  return %inodes ? \%inodes : undef;
+}
+
+sub countSharedFile {
+  my ($group) = @_;
+  $sharedFiles++;
+  $freedBytes += $group->{size} if --$group->{remaining} == 0;
+}
+
+sub prepareReplacement {
+  my ($swap) = @_;
+  my ($source, $target) = @$swap{qw(source target)};
+  my ($name, $directory) = File::Basename::fileparse($target->{path});
+  return 0 if length $name > 180;
+  $temporaryCount++;
+  $swap->{new} = "$directory.gitto-sharing.new.$$.$temporaryCount";
+  $swap->{old} = "$directory.gitto-sharing.old.$$.$temporaryCount.$name";
+  $swap->{directory} = $directory;
+  $swap->{directoryTimes} = [(Time::HiRes::stat($directory))[8, 9]];
+  my ($accessed, $modified) = (Time::HiRes::lstat($target->{path}))[8, 9];
+  my $isReady = system('/bin/cp', '-c', $source->{path}, $swap->{new}) == 0
+    && chmod($target->{state}[2] & 07777, $swap->{new})
+    && Time::HiRes::utime($accessed, $modified, $swap->{new})
+    && isUnchanged($source)
+    && (blockMapOf($swap->{new}, $source->{state}[7]) // '') eq $swap->{sourceMap};
+  unlink $swap->{new} unless $isReady;
+  return $isReady;
+}
+
+sub putReplacementInPlace {
+  my ($swap, $inodesInUse) = @_;
+  my $target = $swap->{target};
+  my $isInPlace = !$inodesInUse->{$target->{state}[1]}
+    && isUnchanged($target)
+    && link($target->{path}, $swap->{old})
+    && rename($swap->{new}, $target->{path});
+  return 1 if $isInPlace;
+  unlink $swap->{new}, $swap->{old};
+  return 0;
+}
+
+sub settleReplacement {
+  my ($swap, $inodesInUse) = @_;
+  my $target = $swap->{target};
+  my @original = lstat $swap->{old};
+  my $wasTouched = !$inodesInUse || $inodesInUse->{$original[1]}
+    || $original[7] != $target->{state}[7] || $original[9] != $target->{state}[9];
+  if ($wasTouched) {
+    rename $swap->{old}, $target->{path};
+  } else {
+    unlink $swap->{old};
+    countSharedFile($swap->{group});
+  }
+  my ($accessed, $modified) = @{$swap->{directoryTimes}};
+  Time::HiRes::utime($accessed, $modified, $swap->{directory});
+}
+
+sub swapPending {
+  my @prepared = grep { prepareReplacement($_) } splice @pendingSwaps;
+  return unless @prepared;
+  my $inodesInUse = openInodes();
+  return unlink map { $_->{new} } @prepared unless $inodesInUse;
+  my @inPlace = grep { putReplacementInPlace($_, $inodesInUse) } @prepared;
+  my $inodesInUseAfter = openInodes();
+  settleReplacement($_, $inodesInUseAfter) for @inPlace;
+}
+
+sub shareInPlace {
+  my ($sourcePath, $targetPath, $size) = @_;
+  open my $source, '<:raw', $sourcePath or return 0;
+  open my $target, '<:raw', $targetPath or return 0;
+  my $offset = 0;
+  while ($offset < $size) {
+    my $length = $size - $offset > 16777216 ? 16777216 : $size - $offset;
+    my $request = pack('Q Q S S L', $offset, $length, 1, 0, 0) . pack('q Q Q l L', fileno $target, $offset, 0, 0, 0);
+    ioctl($source, 0xC0189436, $request) or return 0;
+    my ($sharedLength, $status) = unpack 'x40 Q l', $request;
+    return 0 if $status != 0 || $sharedLength == 0;
+    $offset += $sharedLength;
+  }
+  return 1;
+}
+
+sub shareGroup {
+  my ($source, $sourceMap, $group) = @_;
+  for my $target (@{$group->{files}}) {
+    if ($intent eq 'preview') {
+      countSharedFile($group);
+    } elsif ($onMac) {
+      push @pendingSwaps, { source => $source, sourceMap => $sourceMap, target => $target, group => $group };
+      swapPending() if @pendingSwaps >= $swapsAtOnce;
+    } elsif (shareInPlace($source->{path}, $target->{path}, $group->{size})) {
+      countSharedFile($group);
+    }
+  }
+}
+
+sub groupsByBlocks {
+  my ($size, $files) = @_;
+  my %groups;
+  for my $file (@$files) {
+    my $map = blockMapOf($file->{path}, $size) or next;
+    $groups{$map} ||= { map => $map, size => $size, files => [] };
+    push @{$groups{$map}{files}}, $file;
+  }
+  for my $group (values %groups) {
+    $group->{remaining} = @{$group->{files}};
+    ($group->{source}) = grep { $_->{isSettled} } @{$group->{files}};
+    $group->{isReplaceable} = !grep { !$_->{isReplaceable} } @{$group->{files}};
+  }
+  return grep { $_->{source} } values %groups;
+}
+
+sub shareFilesOfSize {
+  my ($size) = @_;
+  my @groups = groupsByBlocks($size, $filesBySize{$size});
+  return if @groups < 2;
+  my %groupsBySample;
+  for my $group (@groups) {
+    my $sample = sampleOf($group->{source}{path}, $size) or next;
+    push @{$groupsBySample{$sample}}, $group;
+  }
+  for my $alike (values %groupsBySample) {
+    my @waiting = sort {
+      $a->{isReplaceable} <=> $b->{isReplaceable} || $b->{remaining} <=> $a->{remaining} || $a->{map} cmp $b->{map}
+    } @$alike;
+    while (@waiting > 1 && !$stopping) {
+      my $kept = shift @waiting;
+      my @different;
+      for my $group (@waiting) {
+        if (!holdSameBytes($kept->{source}{path}, $group->{source}{path})) {
+          push @different, $group;
+        } elsif ($group->{isReplaceable}) {
+          shareGroup($kept->{source}, $kept->{map}, $group);
+        }
+      }
+      @waiting = @different;
+    }
+  }
+}
+
+listFiles($canonical, 1);
+listFiles($_, 0) for @clones;
+for my $size (sort { $b <=> $a } keys %filesBySize) {
+  last if $stopping;
+  shareFilesOfSize($size) if @{$filesBySize{$size}} > 1;
+}
+swapPending();
+print "$freedBytes $sharedFiles\n";
+PERL
+}
+
+shareIdenticalFiles() {
+  intent="$1"
+  canonicalPath="$2"
+  set --
+  while IFS= read -r clonePath; do
+    set -- "$@" "$clonePath"
+  done <<CLONES
+$(eachClone "$canonicalPath")
+CLONES
+  perl -e "$(sharingProgram)" "$intent" "${GITTO_SETTLED_SECONDS:-86400}" "$canonicalPath" "$@"
+}
+
+beginCleanup() {
+  recordPath=$(cleanupRecordOf "$1")
+  mkdir -p "$recordPath"
+  if [ -f "$recordPath/running" ] && ! lockHolderIsGone "$recordPath/running"; then
+    return 1
+  fi
+  writeLockHolder "$recordPath/running" "gitto cleanup"
+  touch "$recordPath/started"
+}
+
+describeOutcome() {
+  intent="$1"
+  freedKilobytes="$2"
+  outcome="$3"
+  [ "$intent" = preview ] && freed="would free" removed="would remove" || { freed="freed"; removed="removed"; }
+  echo "$freed $(humanKilobytes "$freedKilobytes") by sharing files the clones held twice"
+  printf '%s\n' "$outcome" | awk -F '\t' -v removed="$removed" '
+    $1 == "finished" { print removed " " $2 ", whose work has landed" }
+    $1 == "holding" { print "left " $2 " alone: untouched for " $3 " days, and it holds " $4 }'
+}
+
+newsNotYetMentioned() {
+  mentionedPath="$1"
+  while IFS="$(printf '\t')" read -r kind cloneName idleDays heldWork; do
+    case "$kind" in
+      finished) echo "removed $cloneName, whose work has landed." ;;
+      holding)
+        ! grep -qxF "$cloneName" "$mentionedPath" || continue
+        echo "$cloneName" >> "$mentionedPath"
+        echo "left $cloneName alone: untouched for $idleDays days, and it holds $heldWork."
+        ;;
+    esac
+  done
+}
+
+leaveNoteForTheNextSession() {
+  recordPath=$(cleanupRecordOf "$1")
+  freedKilobytes="$2"
+  touch "$recordPath/mentioned"
+  news=$(printf '%s\n' "$3" | newsNotYetMentioned "$recordPath/mentioned")
+  [ "$freedKilobytes" -lt 1048576 ] || news="freed $(humanKilobytes "$freedKilobytes").
+$news"
+  [ -z "$news" ] || printf '%s\n' "$news" > "$recordPath/note"
+}
+
+cleanUp() {
+  if [ "$(readFlag --session-start "$@")" = yes ]; then
+    greetSession
+    return 0
+  fi
+  canonicalPath=$(familyCanonicalOf "$PWD") || fail "not inside a checkout gitto can read"
+  command -v perl >/dev/null 2>&1 || fail "cleanup needs perl, which is not on this machine"
+  intent=share
+  [ "$(readFlag --preview "$@")" = no ] || intent=preview
+  if [ "$intent" = share ]; then
+    beginCleanup "$canonicalPath" || fail "a cleanup is already running"
+  fi
+  refreshCanonicalUpstream "$canonicalPath"
+  [ "$intent" = preview ] || moveCanonicalWhenNobodyIsThere "$canonicalPath"
+  outcome=$(cleanUpFinishedClones "$intent" "$canonicalPath")
+  sharing=$(shareIdenticalFiles "$intent" "$canonicalPath")
+  freedKilobytes=$((${sharing%% *} / 1024))
+  [ "$(readFlag --quietly "$@")" = no ] || leaveNoteForTheNextSession "$canonicalPath" "$freedKilobytes" "$outcome"
+  [ "$intent" = preview ] || rm -f "$(cleanupRecordOf "$canonicalPath")/running"
+  describeOutcome "$intent" "$freedKilobytes" "$outcome"
+}
+
+cleanupIsDue() {
+  canonicalPath="$1"
+  [ "$(git -C "$canonicalPath" config --type=bool --get gitto.cleanup 2>/dev/null)" != false ] || return 1
+  [ -n "$(eachClone "$canonicalPath" | head -1)" ] || return 1
+  [ $(( $(date +%s) - $(modifiedEpochOf "$(cleanupRecordOf "$canonicalPath")/started") )) -ge 86400 ]
+}
+
+startCleanupInBackground() {
+  canonicalPath="$1"
+  command -v perl >/dev/null 2>&1 || return 0
+  cleanupIsDue "$canonicalPath" || return 0
+  scriptPath=$(absolutePathOf "$(dirname "$0")")/$(basename "$0")
+  (
+    cd "$canonicalPath" &&
+      GIT_TERMINAL_PROMPT=0 GITTO_LOCK_TIMEOUT=60 perl -MPOSIX=setsid -e 'fork and exit; setsid; exec @ARGV' \
+        nice -n 10 sh "$scriptPath" cleanup --quietly
+  ) </dev/null >/dev/null 2>&1 || true
+}
+
+greetSession() {
+  canonicalPath=$(familyCanonicalOf "$PWD") || return 0
+  notePath="$(cleanupRecordOf "$canonicalPath")/note"
+  if [ -s "$notePath" ]; then
+    news=$(tr '\n' ' ' < "$notePath")
+    rm -f "$notePath"
+    printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' \
+      "$(jsonString "gitto tidied the copies of this project by itself: $news Tell the person this in a sentence of plain words, in their language, naming no commands. If a copy was left alone, say what it holds and ask whether to save that work or let it go.")"
+  fi
+  startCleanupInBackground "$canonicalPath"
 }
 
 printClonePath() {
@@ -1335,7 +1866,7 @@ _gittoCloneNames() {
   command gitto list --json 2>/dev/null | sed -n 's/.*"name": "\([^"]*\)".*/\1/p'
 }
 
-_gittoCommands='new list remove prune doctor sync path adopt shell-init update version'
+_gittoCommands='new list remove cleanup keep reuse prune doctor sync path adopt shell-init update version'
 
 if [ -n "${ZSH_VERSION:-}" ]; then
   _gitto() {
@@ -1343,7 +1874,7 @@ if [ -n "${ZSH_VERSION:-}" ]; then
       compadd -- ${=_gittoCommands}
     else
       case "${words[2]}" in
-        remove|doctor|path|cd) compadd -- $(_gittoCloneNames) ;;
+        remove|keep|doctor|path|cd) compadd -- $(_gittoCloneNames) ;;
       esac
     fi
   }
@@ -1354,7 +1885,7 @@ elif [ -n "${BASH_VERSION:-}" ]; then
       COMPREPLY=($(compgen -W "$_gittoCommands" -- "${COMP_WORDS[COMP_CWORD]}"))
     else
       case "${COMP_WORDS[1]}" in
-        remove|doctor|path|cd) COMPREPLY=($(compgen -W "$(_gittoCloneNames)" -- "${COMP_WORDS[COMP_CWORD]}")) ;;
+        remove|keep|doctor|path|cd) COMPREPLY=($(compgen -W "$(_gittoCloneNames)" -- "${COMP_WORDS[COMP_CWORD]}")) ;;
       esac
     fi
   }
@@ -1370,6 +1901,9 @@ case "$command" in
   new) createClone "$@" ;;
   list) listClones "$@" ;;
   remove) removeClone "$@" ;;
+  cleanup) cleanUp "$@" ;;
+  keep) keepClone "$@" ;;
+  reuse) reuseFromSibling "$@" ;;
   prune) pruneClones "$@" ;;
   doctor) diagnoseClone "$@" ;;
   sync) syncCanonical ;;

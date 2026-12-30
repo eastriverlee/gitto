@@ -24,6 +24,21 @@ disk that was not shared.
 [Comparison](https://gitto.13e7.co/docs/comparison) ·
 [Commands](https://gitto.13e7.co/docs/commands)
 
+## You do not have to type it
+
+With the [plugin](#plugin) installed, an agent runs `gitto` for you.
+
+| you say | what happens |
+| --- | --- |
+| "do these two things at once" | each gets its own copy of the project |
+| "why is this folder so big?" | finished copies go, and the rest share what they hold twice |
+| "keep this copy" | no cleanup touches it |
+
+Cleanup also runs by itself, in the background and at most once a day. A copy
+goes when its work is merged, nothing in it is unsaved, nothing is running in it
+and nobody touched it for a week. A copy that still holds work stays, and the
+agent asks you about it.
+
 ## Install
 
 ```sh
@@ -73,6 +88,9 @@ Either one then installs the command with `/gitto:install`.
 gitto new <name> [<base>] [--branch <branch>]   make a clone of the canonical
 gitto list [--json] [--measure]                 show every clone, its age and its cost
 gitto sync                                      bring the canonical up to date
+gitto cleanup [--preview]                       drop finished clones, share what the rest hold twice
+gitto keep <name> [--off]                       leave a clone out of every cleanup
+gitto reuse --when <file> <text> <path>...      take built files from a clone that has them
 gitto prune [--remove] [--stale <days>]         drop the clones whose work landed
 gitto remove <name> [--archive]                 remove one, keeping what it holds
 gitto doctor [<name>] [--json]                  report what points outside a clone, and what it hosts
@@ -113,6 +131,11 @@ names the process.
 What a clone built goes on being useful. Before it is removed, every ignored
 path it holds that the canonical lacks moves into the canonical. That is a
 rename, so the next clone starts with the toolchain this one compiled.
+
+Clones drift apart as each one installs and builds. `cleanup` finds files of
+256 KB and up that two clones hold byte for byte and points them at the same
+blocks again. It needs `perl`, which macOS and most Linux distributions carry.
+`git config gitto.cleanup false` in the canonical stops it from running by itself.
 
 ## What it repairs
 

@@ -9,6 +9,7 @@ failed=0
 
 trap 'rm -rf "$laboratory"' EXIT
 export GITTO_ARCHIVE="$laboratory/archive"
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=gitto.cleanup GIT_CONFIG_VALUE_0=false
 
 report() {
   outcome="$1"
@@ -988,6 +989,171 @@ leavesAnOccupiedCloneStanding() {
   expectNoPath 'once the process is gone, prune takes it' "$canonical-lane"
 }
 
+makeCloneNobodyTouched() {
+  runIn "$1" new "$2" >/dev/null 2>&1
+  touch -t 202001010000 "$1-$2/.git/logs/HEAD" "$1-$2"
+}
+
+makeOldCanonical() {
+  export GIT_AUTHOR_DATE='2020-01-01T00:00:00' GIT_COMMITTER_DATE='2020-01-01T00:00:00'
+  makeCanonical "$1"
+  unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
+}
+
+cleansUpOnlyWhatIsFinished() {
+  canonical=$(makeOldCanonical cleanup)
+  printf '.env\n' >> "$canonical/.git/info/exclude"
+  printf 'KEY=shared\n' > "$canonical/.env"
+  for cloneName in finished kept unsaved configured; do
+    makeCloneNobodyTouched "$canonical" "$cloneName"
+  done
+  runIn "$canonical" new recent >/dev/null 2>&1
+  runIn "$canonical" keep kept >/dev/null
+  printf 'work\n' > "$canonical-unsaved/file.txt"
+  printf 'KEY=mine\n' > "$canonical-configured/.env"
+  touch -t 202001010000 "$canonical-kept" "$canonical-unsaved" "$canonical-configured"
+
+  preview=$(runIn "$canonical" cleanup --preview 2>&1)
+  expectContains 'a preview names the finished clone' "$preview" 'would remove canonical-finished'
+  expectPath 'and leaves it there' "$canonical-finished/.gitto"
+  said=$(runIn "$canonical" cleanup 2>&1)
+  expectNoPath 'cleanup removes a clone whose work landed long ago' "$canonical-finished"
+  expectPath 'a kept clone stays' "$canonical-kept/.gitto"
+  expectPath 'a clone somebody just made stays' "$canonical-recent/.gitto"
+  expectPath 'a clone with uncommitted work stays' "$canonical-unsaved/.gitto"
+  expectContains 'and cleanup says what it holds' "$said" 'canonical-unsaved alone: untouched for'
+  expectPath 'a clone with its own settings file stays' "$canonical-configured/.gitto"
+  expectContains 'and cleanup names the file' "$said" 'its own version of .env'
+  expectMissing 'nothing is said about the kept one' "$said" 'canonical-kept'
+
+  runIn "$canonical" keep kept --off >/dev/null
+  runIn "$canonical" prune --remove >/dev/null 2>&1
+  expectNoPath 'a clone no longer kept goes like any other' "$canonical-kept"
+}
+
+inodeOf() {
+  ls -i "$1" | awk '{ print $1 }'
+}
+
+writeLargeFile() {
+  yes "$2" | head -c 3000000 > "$1"
+}
+
+sharesWhatTwoClonesBuiltAlike() {
+  canonical=$(makeCanonical sharing)
+  runIn "$canonical" new first >/dev/null 2>&1
+  runIn "$canonical" new second >/dev/null 2>&1
+  printf 'built*\n' | tee -a "$canonical-first/.git/info/exclude" >> "$canonical-second/.git/info/exclude"
+  for builtFile in built 'built, with a space' built-open; do
+    writeLargeFile "$canonical-first/$builtFile" "$builtFile"
+    writeLargeFile "$canonical-second/$builtFile" "$builtFile"
+  done
+  writeLargeFile "$canonical-first/built-differently" one
+  writeLargeFile "$canonical-second/built-differently" two
+  printf 'x' | dd of="$canonical-second/built-differently" bs=1 seek=1500000 conv=notrunc 2>/dev/null
+  cp "$canonical-second/built-differently" "$laboratory/differently"
+  cp "$canonical-first/built" "$laboratory/alike"
+  chmod 750 "$canonical-first/built" "$canonical-second/built"
+  touch -t 202001010000 "$canonical-first/built"
+  touch -t 202101010000 "$canonical-second/built"
+
+  untouched=$(runIn "$canonical" cleanup 2>&1)
+  expectContains 'files written today are not shared yet' "$untouched" 'freed 0 KB'
+  sleep 2
+  tail -f "$canonical-first/built-open" "$canonical-second/built-open" >/dev/null 2>&1 &
+  reader=$!
+  sleep 1
+  openInodesBefore="$(inodeOf "$canonical-first/built-open") $(inodeOf "$canonical-second/built-open")"
+  said=$(GITTO_SETTLED_SECONDS=1 runIn "$canonical" cleanup 2>&1)
+  expectMissing 'settled files with the same bytes are shared' "$said" 'freed 0 KB'
+  if [ "$(uname -s)" = Darwin ]; then
+    expectEqual 'a file some process has open is not replaced under it' "$openInodesBefore" \
+      "$(inodeOf "$canonical-first/built-open") $(inodeOf "$canonical-second/built-open")"
+  fi
+  kill "$reader"
+  wait "$reader" 2>/dev/null || true
+  expectEqual 'the bytes stay what they were' yes \
+    "$(cmp -s "$laboratory/alike" "$canonical-first/built" && cmp -s "$laboratory/alike" "$canonical-second/built" && echo yes || echo no)"
+  expectEqual 'and so do the mode and the time of each' '-rwxr-x--- 2020 -rwxr-x--- 2021' \
+    "$(for cloneName in first second; do ls -l "$canonical-$cloneName/built" | awk '{ printf "%s %s ", substr($1, 1, 10), $8 }'; done | sed 's/ $//')"
+  expectEqual 'a file that differs in the middle is left alone' yes \
+    "$(cmp -s "$laboratory/differently" "$canonical-second/built-differently" && echo yes || echo no)"
+  expectEqual 'and nothing is left lying around' '' "$(find "$canonical-first" "$canonical-second" -name '.gitto-sharing*')"
+  sleep 2
+  GITTO_SETTLED_SECONDS=1 runIn "$canonical" cleanup >/dev/null 2>&1
+  sleep 2
+  again=$(GITTO_SETTLED_SECONDS=1 runIn "$canonical" cleanup 2>&1)
+  expectContains 'once shared there is nothing to do again' "$again" 'freed 0 KB'
+}
+
+putsBackWhatAnInterruptedSwapLeft() {
+  canonical=$(makeCanonical interrupted)
+  runIn "$canonical" new lane >/dev/null 2>&1
+  printf 'written after the swap\n' > "$canonical-lane/.gitto-sharing.old.1.1.notes, mine.txt"
+  printf 'half a copy\n' > "$canonical-lane/.gitto-sharing.new.1.2"
+  runIn "$canonical" cleanup >/dev/null 2>&1
+  expectEqual 'an original an interrupted cleanup set aside comes back' 'written after the swap' \
+    "$(cat "$canonical-lane/notes, mine.txt" 2>/dev/null)"
+  expectNoPath 'and the copy it was making goes' "$canonical-lane/.gitto-sharing.new.1.2"
+}
+
+waitUntilThereIs() {
+  waitedSeconds=0
+  while [ ! -e "$1" ] && [ "$waitedSeconds" -lt 60 ]; do
+    sleep 1
+    waitedSeconds=$((waitedSeconds + 1))
+  done
+}
+
+cleansUpWhenASessionStarts() {
+  canonical=$(makeOldCanonical session)
+  makeCloneNobodyTouched "$canonical" finished
+  makeCloneNobodyTouched "$canonical" 'unsaved'
+  printf 'work\n' > "$canonical-unsaved/file.txt"
+  touch -t 202001010000 "$canonical-unsaved"
+  silence=$(runIn "$canonical" cleanup --session-start 2>&1)
+  sleep 1
+  expectNoPath 'a project that turned it off is left alone' "$canonical/.git/gitto-cleanup"
+
+  silence="$silence$(GIT_CONFIG_COUNT=0 runIn "$canonical-unsaved" cleanup --session-start 2>&1)"
+  expectEqual 'the first session hears nothing' '' "$silence"
+  waitUntilThereIs "$canonical/.git/gitto-cleanup/note"
+  expectNoPath 'the finished clone goes in the background' "$canonical-finished"
+  greeting=$(GIT_CONFIG_COUNT=0 runIn "$canonical" cleanup --session-start 2>&1)
+  expectContains 'and the next session is told' "$greeting" 'removed canonical-finished, whose work has landed.'
+  expectContains 'with what the other one still holds' "$greeting" 'it holds changes nobody committed.'
+  expectEqual 'in JSON an agent can read' SessionStart \
+    "$(printf '%s' "$greeting" | perl -MJSON::PP -0ne 'print decode_json($_)->{hookSpecificOutput}{hookEventName}' 2>&1)"
+  expectEqual 'and only once' '' "$(GIT_CONFIG_COUNT=0 runIn "$canonical" cleanup --session-start 2>&1)"
+  expectEqual 'outside any repository it says nothing' '' "$( ( cd "$laboratory/empty-home" && "$gitto" cleanup --session-start 2>&1 ) )"
+}
+
+reusesWhatASiblingBuilt() {
+  canonical=$(makeCanonical reusing)
+  runIn "$canonical" new builder >/dev/null 2>&1
+  runIn "$canonical" new asker >/dev/null 2>&1
+  mkdir -p "$canonical-builder/vendor/relay" "$canonical-asker/vendor/relay"
+  printf 'engine 2\n' > "$canonical-builder/vendor/relay/engine"
+  printf 'v2\n' > "$canonical-builder/vendor/relay/REVISION"
+  printf 'engine 1\n' > "$canonical-asker/vendor/relay/engine"
+  printf 'v1\n' > "$canonical-asker/vendor/relay/REVISION"
+
+  if runIn "$canonical-asker" reuse --when vendor/relay/REVISION v3 vendor/relay/engine >/dev/null 2>&1; then
+    report fail 'a build nobody has is not reused' 'exit was zero'
+  else
+    report pass 'a build nobody has is not reused'
+  fi
+  expectEqual 'and what was there stays' 'engine 1' "$(cat "$canonical-asker/vendor/relay/engine")"
+  output=$(runIn "$canonical-asker" reuse --when vendor/relay/REVISION v2 vendor/relay/engine 2>&1)
+  expectContains 'a build a sibling has is reused' "$output" 'from canonical-builder'
+  expectEqual 'with its marker' 'engine 2 v2' \
+    "$(cat "$canonical-asker/vendor/relay/engine" "$canonical-asker/vendor/relay/REVISION" | tr '\n' ' ' | sed 's/ $//')"
+
+  git -C "$canonical-asker" worktree add -q "$laboratory/reusing/tree" -b tree 2>/dev/null
+  runIn "$laboratory/reusing/tree" reuse --when vendor/relay/REVISION v2 vendor/relay/engine >/dev/null 2>&1 || true
+  expectPath 'a worktree of a clone reaches the same siblings' "$laboratory/reusing/tree/vendor/relay/engine"
+}
+
 waitsForWhoeverHoldsTheCanonical() {
   canonical=$(makeCanonical busy)
   mkdir -p "$canonical/.git/gitto-lock/writer"
@@ -1065,6 +1231,11 @@ for testName in \
   archivesNothingForACloneUpstreamHolds \
   prunesWhatNobodyTouched \
   leavesAnOccupiedCloneStanding \
+  cleansUpOnlyWhatIsFinished \
+  sharesWhatTwoClonesBuiltAlike \
+  putsBackWhatAnInterruptedSwapLeft \
+  cleansUpWhenASessionStarts \
+  reusesWhatASiblingBuilt \
   waitsForWhoeverHoldsTheCanonical \
   takesALockNobodyIsHolding \
   saysWhatTheCanonicalIsBehind \

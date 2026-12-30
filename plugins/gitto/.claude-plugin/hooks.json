@@ -6,6 +6,10 @@
           {
             "type": "command",
             "command": "command -v gitto >/dev/null 2>&1 || printf '%s' '{\"systemMessage\":\"gitto is not installed. Run /gitto:install to put it on PATH.\"}'"
+          },
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/skills/gitto/scripts/gitto\" cleanup --session-start 2>/dev/null || true"
           }
         ]
       }
