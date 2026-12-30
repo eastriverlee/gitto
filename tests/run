@@ -964,6 +964,30 @@ prunesWhatNobodyTouched() {
   expectPath 'after bundling what it held' "$(ls -d "$GITTO_ARCHIVE"/*staleprune-canonical/idle-* | head -1)/superproject.bundle"
 }
 
+leavesAnOccupiedCloneStanding() {
+  canonical=$(makeCanonical '차지한-자리')
+  runIn "$canonical" new lane >/dev/null 2>&1
+  runIn "$canonical" new lane-beside >/dev/null 2>&1
+  mkdir -p "$canonical-lane/.git/deeper"
+  ( cd "$canonical-lane/.git/deeper" && exec sleep 300 ) &
+  occupant=$!
+  sleep 1
+  preview=$(runIn "$canonical" prune 2>&1)
+  expectContains 'prune says who is running in a merged clone' "$preview" "sleep ($occupant) runs in it"
+  expectContains 'and still names a free one whose name starts the same' "$preview" 'canonical-lane-beside  lane-beside  merged'
+  refusal=$( ( cd "$canonical" && "$gitto" remove lane 2>&1 ) || true )
+  expectContains 'remove refuses it, naming the process' "$refusal" "sleep ($occupant)"
+  refusal=$( ( cd "$canonical" && "$gitto" remove lane --archive 2>&1 ) || true )
+  expectContains 'and --archive does not take it either' "$refusal" 'running processes'
+  runIn "$canonical" prune --remove >/dev/null 2>&1
+  expectPath 'prune --remove leaves it standing' "$canonical-lane/.gitto"
+  expectNoPath 'and takes the free one' "$canonical-lane-beside"
+  kill "$occupant"
+  wait "$occupant" 2>/dev/null || true
+  runIn "$canonical" prune --remove >/dev/null 2>&1
+  expectNoPath 'once the process is gone, prune takes it' "$canonical-lane"
+}
+
 waitsForWhoeverHoldsTheCanonical() {
   canonical=$(makeCanonical busy)
   mkdir -p "$canonical/.git/gitto-lock/writer"
@@ -1040,6 +1064,7 @@ for testName in \
   keepsWhatOnlyTheCloneBuilt \
   archivesNothingForACloneUpstreamHolds \
   prunesWhatNobodyTouched \
+  leavesAnOccupiedCloneStanding \
   waitsForWhoeverHoldsTheCanonical \
   takesALockNobodyIsHolding \
   saysWhatTheCanonicalIsBehind \

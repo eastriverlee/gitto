@@ -109,6 +109,11 @@ that sit outside it, and removing the clone would delete their git directories
 and leave each one a tree of files with a `.git` pointing at nothing. The
 refusal names them.
 
+**A clone something is running in.** A process whose working directory is the
+clone, or anywhere below it, stops `remove`, `remove --archive` and `prune`, and
+is named with its process id. It is often another agent's session. Leave it
+running and leave the clone alone unless the user says otherwise.
+
 **A base that collides with the canonical's uncommitted work.** Commit or drop
 it there, or take the clone at `HEAD`, which carries it along.
 
