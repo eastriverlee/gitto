@@ -48,7 +48,7 @@ const groupDescriptions: Record<string, string> = {
 	install: 'One shell script, and the plugin that carries the skill.',
 	plugin: 'What an agent is told, and how each client installs it.',
 	concepts: 'The four words the commands and their refusals are written in.',
-	commands: 'Four commands, what each one takes, and what each one refuses.',
+	commands: 'What each command takes, and what it refuses.',
 	'how-it-works': 'Copy, re-address, measure: what a run does in order.',
 	questions: 'Short answers to what people ask before they install it.',
 	'from-source': 'Building it from a checkout of the repository.',
